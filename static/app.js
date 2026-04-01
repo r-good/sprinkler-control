@@ -397,6 +397,15 @@
             <span class="toggle-track"></span>
           </label>
           <button class="btn btn-ghost btn-icon btn-sm"
+                  data-action="edit-schedule" data-sched="${s.id}"
+                  title="Edit schedule">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
+                 stroke="currentColor" stroke-width="2">
+              <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
+              <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
+            </svg>
+          </button>
+          <button class="btn btn-ghost btn-icon btn-sm"
                   data-action="delete-schedule" data-sched="${s.id}"
                   title="Delete schedule">
             <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
@@ -509,77 +518,162 @@
   }
 
   // ─── Create schedule modal ────────────────────────────────────────────────
-  function openCreateScheduleModal() {
-    const zoneOptions = S.zones
-      .filter((z) => z.enabled)
-      .map((z) => `<option value="${z.id}">${esc(z.name)}</option>`)
-      .join("");
-
-    openModal(`
-      <div class="modal-title">New Schedule</div>
-
-      <div class="form-group">
-        <label class="form-label">Zone</label>
-        <select id="sc-zone" class="form-select">
-          <option value="">Select a zone…</option>
-          ${zoneOptions}
-        </select>
-      </div>
-
-      <div class="form-group">
-        <label class="form-label">Schedule name</label>
-        <input id="sc-name" class="form-input" type="text"
-               placeholder="e.g. Morning front lawn" />
-      </div>
-
-      <div class="form-group">
-        <label class="form-label">Frequency</label>
-        <div class="cron-presets">
-          <button class="preset-btn selected" data-preset="daily">Daily</button>
-          <button class="preset-btn" data-preset="weekdays">Weekdays</button>
-          <button class="preset-btn" data-preset="mwf">Mon/Wed/Fri</button>
-          <button class="preset-btn" data-preset="custom">Custom cron</button>
-        </div>
-        <div id="sc-time-row" class="time-row">
-          <input id="sc-time" class="form-input" type="time" value="06:00" />
-          <span class="text-muted" style="font-size:13px">local time</span>
-        </div>
-        <div id="sc-cron-row" style="display:none">
-          <input id="sc-cron" class="form-input" type="text"
-                 placeholder="e.g. 0 6 * * 1,3,5" />
-          <p class="form-hint">Standard 5-field cron expression: min hr dom mon dow</p>
-        </div>
-        <div id="sc-cron-error" class="form-error" style="display:none"></div>
-      </div>
-
-      <div class="form-group">
-        <label class="form-label">Duration</label>
-        <div class="duration-row">
-          <input type="range" id="sc-dur-slider" min="1" max="30" value="10"
-                 data-action="sc-dur-change" />
-          <span class="duration-display" id="sc-dur-display">10 min</span>
-        </div>
-      </div>
-
-      <div class="form-actions">
-        <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
-        <button class="btn btn-primary" data-action="submit-schedule">Create Schedule</button>
-      </div>`);
+  // Detect which preset tab a saved cron expression matches.
+  // Returns { preset: 'daily'|'weekdays'|'mwf'|'custom', timeVal: 'HH:MM' }
+  function detectPreset(cronExpr) {
+    const parts = (cronExpr || "").trim().split(/\s+/);
+    if (parts.length !== 5) return { preset: "custom", timeVal: "06:00" };
+    const [min, hr, , , dow] = parts;
+    const h = parseInt(hr, 10);
+    const m = parseInt(min, 10);
+    if (isNaN(h) || isNaN(m)) return { preset: "custom", timeVal: "06:00" };
+    const timeVal =
+      String(h).padStart(2, "0") + ":" + String(m).padStart(2, "0");
+    if (dow === "*") return { preset: "daily", timeVal };
+    if (dow === "1-5") return { preset: "weekdays", timeVal };
+    if (dow === "1,3,5") return { preset: "mwf", timeVal };
+    return { preset: "custom", timeVal };
   }
 
-  // Helper: get cron expression from the modal form
+  // Shared HTML for both create and edit modals.
+  // Pass null for sched when creating a new schedule.
+  function scheduleModalHtml(sched) {
+    const isEdit = sched !== null;
+    const title = isEdit ? "Edit Schedule" : "New Schedule";
+    const submitLabel = isEdit ? "Save Changes" : "Create Schedule";
+    const submitAction = isEdit
+      ? 'submit-edit-schedule" data-sched="' + sched.id + '"'
+      : 'submit-schedule"';
+    const defName = isEdit ? esc(sched.name) : "";
+    const defZone = isEdit ? sched.zone_id : 0;
+    const defDurMins = isEdit ? Math.round(sched.duration_s / 60) : 10;
+    const { preset: defPreset, timeVal: defTime } = isEdit
+      ? detectPreset(sched.cron_expr)
+      : { preset: "daily", timeVal: "06:00" };
+    const defCustomCron =
+      defPreset === "custom" && isEdit ? esc(sched.cron_expr) : "";
+
+    const zoneOptions = S.zones
+      .filter((z) => z.enabled || (isEdit && z.id === defZone))
+      .map(
+        (z) =>
+          '<option value="' +
+          z.id +
+          '"' +
+          (z.id === defZone ? " selected" : "") +
+          ">" +
+          esc(z.name) +
+          "</option>",
+      )
+      .join("");
+
+    const presetDefs = [
+      { key: "daily", label: "Daily" },
+      { key: "weekdays", label: "Weekdays" },
+      { key: "mwf", label: "Mon/Wed/Fri" },
+      { key: "custom", label: "Custom cron" },
+    ];
+    const presetBtns = presetDefs
+      .map(
+        (p) =>
+          '<button type="button" class="preset-btn' +
+          (p.key === defPreset ? " selected" : "") +
+          '" data-preset="' +
+          p.key +
+          '">' +
+          p.label +
+          "</button>",
+      )
+      .join("\n          ");
+
+    const showTime = defPreset !== "custom";
+    return (
+      '<div class="modal-title">' +
+      title +
+      "</div>" +
+      '<div class="form-group">' +
+      '<label class="form-label">Zone</label>' +
+      '<select id="sc-zone" class="form-select">' +
+      '<option value="">Select a zone…</option>' +
+      zoneOptions +
+      "</select>" +
+      "</div>" +
+      '<div class="form-group">' +
+      '<label class="form-label">Schedule name</label>' +
+      '<input id="sc-name" class="form-input" type="text" placeholder="e.g. Morning front lawn" value="' +
+      defName +
+      '" />' +
+      "</div>" +
+      '<div class="form-group">' +
+      '<label class="form-label">Frequency</label>' +
+      '<div class="cron-presets">' +
+      presetBtns +
+      "</div>" +
+      '<div id="sc-time-row" class="time-row" style="' +
+      (showTime ? "" : "display:none") +
+      '">' +
+      '<input id="sc-time" class="form-input" type="time" value="' +
+      defTime +
+      '" />' +
+      '<span class="text-muted" style="font-size:13px">local time</span>' +
+      "</div>" +
+      '<div id="sc-cron-row" style="' +
+      (showTime ? "display:none" : "") +
+      '">' +
+      '<input id="sc-cron" class="form-input" type="text" placeholder="e.g. 0 6 * * 1,3,5" value="' +
+      defCustomCron +
+      '" />' +
+      '<p class="form-hint">Standard 5-field cron: min hr dom mon dow</p>' +
+      "</div>" +
+      '<div id="sc-cron-error" class="form-error" style="display:none"></div>' +
+      "</div>" +
+      '<div class="form-group">' +
+      '<label class="form-label">Duration</label>' +
+      '<div class="duration-row">' +
+      '<input type="range" id="sc-dur-slider" min="1" max="30" value="' +
+      defDurMins +
+      '" data-action="sc-dur-change" />' +
+      '<span class="duration-display" id="sc-dur-display">' +
+      defDurMins +
+      "\u00a0min</span>" +
+      "</div>" +
+      "</div>" +
+      '<div class="form-actions">' +
+      '<button class="btn btn-ghost" data-action="close-modal">Cancel</button>' +
+      '<button class="btn btn-primary" data-action="' +
+      submitAction +
+      ">" +
+      submitLabel +
+      "</button>" +
+      "</div>"
+    );
+  }
+
+  function openCreateScheduleModal() {
+    openModal(scheduleModalHtml(null));
+  }
+
+  function openEditScheduleModal(schedId) {
+    const sched = S.schedules.find((s) => s.id === schedId);
+    if (!sched) {
+      toast("Schedule not found", "error");
+      return;
+    }
+    openModal(scheduleModalHtml(sched));
+  }
+
+  // Helper: read the cron expression out of the open modal form
   function getModalCronExpr() {
     const preset = document.querySelector(".preset-btn.selected")?.dataset
       .preset;
     const timeVal = document.getElementById("sc-time")?.value || "06:00";
     const [hh, mm] = timeVal.split(":").map(Number);
-
     if (preset === "custom") {
       return (document.getElementById("sc-cron")?.value || "").trim();
     }
     const dowMap = { daily: "*", weekdays: "1-5", mwf: "1,3,5" };
     const dow = dowMap[preset] ?? "*";
-    return `${mm} ${hh} * * ${dow}`;
+    return mm + " " + hh + " * * " + dow;
   }
 
   // ─── Event handling ───────────────────────────────────────────────────────
@@ -670,11 +764,11 @@
 
       // ── Schedules ─────────────────────────────────────────────────────
       case "open-create-schedule":
-        if (!S.zones.filter((z) => z.enabled).length) {
-          toast("No enabled zones to schedule", "warn");
-          return;
-        }
         openCreateScheduleModal();
+        break;
+
+      case "edit-schedule":
+        openEditScheduleModal(schedId);
         break;
 
       case "delete-schedule":
@@ -683,6 +777,10 @@
 
       case "submit-schedule":
         submitSchedule();
+        break;
+
+      case "submit-edit-schedule":
+        submitEditSchedule(schedId);
         break;
 
       // ── History ───────────────────────────────────────────────────────
@@ -813,6 +911,57 @@
     }
 
     toast(`Schedule "${name}" created`);
+    closeModal();
+    await loadSchedules();
+    renderSchedulesTab();
+  }
+
+  async function submitEditSchedule(schedId) {
+    const zoneId = parseInt(document.getElementById("sc-zone")?.value, 10);
+    const name = document.getElementById("sc-name")?.value?.trim();
+    const cronExpr = getModalCronExpr();
+    const durMins = parseInt(
+      document.getElementById("sc-dur-slider")?.value || "10",
+      10,
+    );
+    const errorEl = document.getElementById("sc-cron-error");
+
+    if (errorEl) {
+      errorEl.style.display = "none";
+      errorEl.textContent = "";
+    }
+    if (!zoneId) {
+      toast("Please select a zone", "warn");
+      return;
+    }
+    if (!name) {
+      toast("Please enter a schedule name", "warn");
+      return;
+    }
+    if (!cronExpr) {
+      toast("Please enter a cron expression", "warn");
+      return;
+    }
+
+    const res = await api.put("/api/schedules/" + schedId, {
+      zone_id: zoneId,
+      name: name,
+      cron_expr: cronExpr,
+      duration_s: durMins * 60,
+    });
+
+    if (res.error) {
+      if (res.error.code === "INVALID_CRON" && errorEl) {
+        errorEl.textContent = "Invalid cron expression — check the format";
+        errorEl.style.display = "block";
+        document.getElementById("sc-cron")?.classList.add("error");
+      } else {
+        toast(res.error.message || "Failed to update schedule", "error");
+      }
+      return;
+    }
+
+    toast('Schedule "' + name + '" updated');
     closeModal();
     await loadSchedules();
     renderSchedulesTab();
