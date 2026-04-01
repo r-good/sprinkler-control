@@ -1,0 +1,16 @@
+test:
+  stage: test
+  image: python:3.12-slim
+  variables:
+    MOCK_GPIO: "true"
+  before_script:
+    - pip install -r requirements.txt -r requirements-dev.txt
+  script:
+    - pytest tests/ -junitxml=report.xml --cov=. --cov-report=term-missing --cov-omit=tests/*
+  artifacts:
+    when: always
+    reports:
+      junit: report.xml
+    paths:
+      - report.xml
+    expire_in: 30 days

@@ -116,8 +116,9 @@ class GpioManager:
 
     def _setup_real_gpio(self) -> None:
         """Initialise RPi.GPIO and set all pins to INACTIVE."""
-        import RPi.GPIO as GPIO  # type: ignore
-        GPIO.setmode(GPIO.BCM)
-        GPIO.setwarnings(False)
-        for pin in self._pins.values():
-            GPIO.setup(pin, GPIO.OUT, initial=config.RELAY_INACTIVE_LEVEL)
+        if not config.MOCK_GPIO:
+            import RPi.GPIO as GPIO  # type: ignore
+            GPIO.setmode(GPIO.BCM)
+            GPIO.setwarnings(False)
+            for pin in self._pins.values():
+                GPIO.setup(pin, GPIO.OUT, initial=config.RELAY_INACTIVE_LEVEL)
