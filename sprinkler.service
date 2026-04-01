@@ -1,0 +1,18 @@
+[Unit]
+Description=Pi Sprinkler Controller
+After=network.target
+
+[Service]
+Type=simple
+User=pi
+WorkingDirectory=/home/pi/sprinkler
+ExecStartPre=/home/pi/sprinkler/venv/bin/python seed.py
+ExecStart=/home/pi/sprinkler/venv/bin/python app.py
+Restart=on-failure
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+Environment=MOCK_GPIO=0
+
+[Install]
+WantedBy=multi-user.target
