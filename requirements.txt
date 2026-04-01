@@ -1,0 +1,16 @@
+# ---------------------------------------------------------------------------
+# Pi Sprinkler Controller — Python dependencies
+#
+# Install (application only):
+#   pip install -r requirements.txt
+#
+# Install (development + testing):
+#   pip install -r requirements.txt -r requirements-dev.txt
+#
+# Pi hardware only (skip on dev machines — install will fail without GPIO):
+#   pip install RPi.GPIO>=0.7
+# ---------------------------------------------------------------------------
+
+flask>=3.0
+apscheduler>=3.10
+sqlalchemy>=2.0
