@@ -6,7 +6,7 @@ test:
   before_script:
     - pip install -r requirements.txt -r requirements-dev.txt
   script:
-    - pytest tests/ --junitxml=report.xml --cov=. --cov-report=term-missing --cov-omit=tests/*
+    - pytest tests/ --junitxml=report.xml --cov=. --cov-report=term-missing
   artifacts:
     when: always
     reports:
