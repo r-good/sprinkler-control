@@ -45,6 +45,16 @@ def create_app(zone_manager=None, scheduler=None, db_url=None, session=None):
     app.config["ZONE_MANAGER"] = zone_manager
     app.config["SCHEDULER"]    = scheduler
 
+    # Serve the single-page app shell
+    import os
+    from flask import send_from_directory
+
+    @app.route("/")
+    def index():
+        return send_from_directory(
+            os.path.join(app.root_path, "static"), "index.html"
+        )
+
     # Register blueprints
     from routes.zones     import zones_bp
     from routes.schedules import schedules_bp
