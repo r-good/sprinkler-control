@@ -20,7 +20,7 @@ import pytest
 from datetime import datetime, timezone
 
 import database
-from models import Zone, Schedule, RunLog
+from models import Zone, Program, ProgramZone, RunLog
 
 
 # ---------------------------------------------------------------------------
@@ -97,13 +97,16 @@ def app(db, session):
     """
     from zone_manager import ZoneManager
     from scheduler import Scheduler
+    from program_runner import ProgramRunner
     from app import create_app
 
-    zm = ZoneManager(session=session)
-    sched = Scheduler(session=session, zone_manager=zm, job_store="memory")
+    zm     = ZoneManager(session=session)
+    sched  = Scheduler(session=session, zone_manager=zm, job_store="memory")
+    runner = ProgramRunner(session=session, zone_manager=zm, scheduler=sched)
+    sched._program_runner = runner
     sched.start()
 
-    flask_app = create_app(zone_manager=zm, scheduler=sched)
+    flask_app = create_app(zone_manager=zm, scheduler=sched, program_runner=runner)
     flask_app.config["TESTING"] = True
 
     yield flask_app

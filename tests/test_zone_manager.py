@@ -200,22 +200,23 @@ class TestRunLogOnActivation:
         assert log.started_at is not None
         assert log.ended_at is None          # still running
 
-    def test_run_log_triggered_by_schedule(self, db, session, zone):
-        from models import RunLog, Schedule
-        # Create a minimal schedule row
-        s = Schedule(zone_id=1, name="Dawn run", cron_expr="0 5 * * *",
-                     duration_s=300, enabled=True,
-                     created_at=datetime.now(timezone.utc).replace(tzinfo=None),
-                     updated_at=datetime.now(timezone.utc).replace(tzinfo=None))
-        session.add(s)
+    def test_run_log_triggered_by_program(self, db, session, zone):
+        from models import RunLog, Program, ProgramZone
+        # Create a minimal program row
+        now = datetime.now(timezone.utc).replace(tzinfo=None)
+        p = Program(name="Dawn run", cron_expr="0 5 * * *",
+                    enabled=True, created_at=now, updated_at=now)
+        session.add(p)
+        session.flush()
+        session.add(ProgramZone(program_id=p.id, zone_id=1, duration_s=300, position=0))
         session.commit()
-        session.refresh(s)
+        session.refresh(p)
 
         zm = make_zone_manager(db, session)
-        zm.activate(zone_id=1, duration_s=300, triggered_by="schedule", schedule_id=s.id)
+        zm.activate(zone_id=1, duration_s=300, triggered_by="program", program_id=p.id)
         log = session.query(RunLog).one()
-        assert log.triggered_by == "schedule"
-        assert log.schedule_id == s.id
+        assert log.triggered_by == "program"
+        assert log.program_id == p.id
 
 
 # ---------------------------------------------------------------------------

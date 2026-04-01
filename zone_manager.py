@@ -96,7 +96,7 @@ class ZoneManager:
         zone_id: int,
         duration_s: int,
         triggered_by: str = "manual",
-        schedule_id: Optional[int] = None,
+        program_id: Optional[int] = None,
     ) -> int:
         """
         Activate a zone for *duration_s* seconds.
@@ -137,7 +137,7 @@ class ZoneManager:
             now = _utcnow()
             run_log = RunLog(
                 zone_id=zone_id,
-                schedule_id=schedule_id,
+                program_id=program_id,
                 triggered_by=triggered_by,
                 started_at=now,
                 ended_at=None,

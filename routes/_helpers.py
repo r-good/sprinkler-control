@@ -61,7 +61,7 @@ def serialize_run(run) -> dict:
     return {
         "id":                run.id,
         "zone_id":           run.zone_id,
-        "schedule_id":       run.schedule_id,
+        "program_id":        run.program_id,
         "triggered_by":      run.triggered_by,
         "started_at":        _iso(run.started_at),
         "ended_at":          _iso(run.ended_at),
@@ -96,10 +96,10 @@ def handle_zone_manager_error(exc) -> tuple:
 
 def handle_scheduler_error(exc) -> tuple:
     """Map Scheduler exceptions to HTTP error responses."""
-    from scheduler import InvalidCronError, ScheduleNotFoundError
+    from scheduler import InvalidCronError, ProgramNotFoundError
     mapping = {
         InvalidCronError:      400,
-        ScheduleNotFoundError: 404,
+        ProgramNotFoundError:  404,
     }
     for exc_type, status in mapping.items():
         if isinstance(exc, exc_type):

@@ -50,6 +50,7 @@ def seeded_app(real_db_url):
 
     import zone_manager as zm_mod
     import scheduler as sched_mod
+    import program_runner as pr_mod
     import app as app_mod
     import seed as seed_mod
 
@@ -60,11 +61,16 @@ def seeded_app(real_db_url):
     db_mod.init_db(real_db_url)
     session = db_mod.get_session()
 
-    zm    = zm_mod.ZoneManager(session=session)
-    sched = sched_mod.Scheduler(session=session, zone_manager=zm, job_store="memory")
+    zm     = zm_mod.ZoneManager(session=session)
+    sched  = sched_mod.Scheduler(session=session, zone_manager=zm, job_store="memory")
+    runner = pr_mod.ProgramRunner(session=session, zone_manager=zm, scheduler=sched)
+    sched._program_runner = runner
     sched.start()
 
-    flask_app = app_mod.create_app(zone_manager=zm, scheduler=sched, session=session)
+    flask_app = app_mod.create_app(
+        zone_manager=zm, scheduler=sched,
+        program_runner=runner, session=session,
+    )
     flask_app.config["TESTING"] = True
 
     yield flask_app, session
@@ -275,77 +281,83 @@ class TestZoneUpdate:
 
 # ─── Schedule lifecycle ───────────────────────────────────────────────────────
 
-class TestScheduleLifecycle:
+class TestProgramLifecycle:
 
-    SCHED = {
-        "zone_id":    1,
-        "name":       "Integration test schedule",
-        "cron_expr":  "0 6 * * *",
-        "duration_s": 600,
+    PROG = {
+        "name":      "Integration test program",
+        "cron_expr": "0 6 * * *",
+        "zones": [
+            {"zone_id": 1, "duration_s": 300},
+            {"zone_id": 2, "duration_s": 600},
+        ],
     }
 
-    def test_create_schedule_201(self, client):
-        r = jpost(client, "/api/schedules", self.SCHED)
+    def test_create_program_201(self, client):
+        r = jpost(client, "/api/programs", self.PROG)
         assert r.status_code == 201
         assert err(r) is None
 
-    def test_created_schedule_appears_in_list(self, client):
-        jpost(client, "/api/schedules", self.SCHED)
-        r = jget(client, "/api/schedules")
-        scheds = data(r)
-        assert len(scheds) == 1
-        assert scheds[0]["cron_expr"] == "0 6 * * *"
+    def test_created_program_appears_in_list(self, client):
+        jpost(client, "/api/programs", self.PROG)
+        progs = data(jget(client, "/api/programs"))
+        assert len(progs) == 1
+        assert progs[0]["cron_expr"] == "0 6 * * *"
 
-    def test_created_schedule_registered_with_apscheduler(self, client, seeded_app):
-        jpost(client, "/api/schedules", self.SCHED)
-        _, session = seeded_app
-        flask_app  = client.application
-        sched      = flask_app.config["SCHEDULER"]
-        assert sched.is_job_registered(schedule_id=1)
+    def test_created_program_registered_with_apscheduler(self, client, seeded_app):
+        jpost(client, "/api/programs", self.PROG)
+        sched = client.application.config["SCHEDULER"]
+        assert sched.is_job_registered(program_id=1)
 
     def test_next_run_at_populated(self, client):
-        jpost(client, "/api/schedules", self.SCHED)
-        r = jget(client, "/api/schedules/1")
-        assert data(r)["next_run_at"] is not None
+        jpost(client, "/api/programs", self.PROG)
+        assert data(jget(client, "/api/programs/1"))["next_run_at"] is not None
+
+    def test_total_duration_correct(self, client):
+        jpost(client, "/api/programs", self.PROG)
+        assert data(jget(client, "/api/programs/1"))["total_duration_s"] == 900
 
     def test_invalid_cron_rejected_before_db_write(self, client):
-        bad = {**self.SCHED, "cron_expr": "not valid cron"}
-        r   = jpost(client, "/api/schedules", bad)
+        bad = {**self.PROG, "cron_expr": "not valid cron"}
+        r   = jpost(client, "/api/programs", bad)
         assert r.status_code == 400
         assert err(r)["code"] == "INVALID_CRON"
-        # Verify nothing was written
-        assert data(jget(client, "/api/schedules")) == []
+        assert data(jget(client, "/api/programs")) == []
 
     def test_toggle_disables_then_enables(self, client, seeded_app):
-        jpost(client, "/api/schedules", self.SCHED)
-        flask_app = client.application
-        sched     = flask_app.config["SCHEDULER"]
+        jpost(client, "/api/programs", self.PROG)
+        sched = client.application.config["SCHEDULER"]
 
-        jpatch(client, "/api/schedules/1/toggle")   # disable
-        assert not data(jget(client, "/api/schedules/1"))["enabled"]
-        assert sched.is_job_paused(schedule_id=1)
+        jpatch(client, "/api/programs/1/toggle")   # disable
+        assert not data(jget(client, "/api/programs/1"))["enabled"]
+        assert sched.is_job_paused(program_id=1)
 
-        jpatch(client, "/api/schedules/1/toggle")   # re-enable
-        assert data(jget(client, "/api/schedules/1"))["enabled"]
-        assert not sched.is_job_paused(schedule_id=1)
+        jpatch(client, "/api/programs/1/toggle")   # re-enable
+        assert data(jget(client, "/api/programs/1"))["enabled"]
+        assert not sched.is_job_paused(program_id=1)
 
     def test_delete_removes_from_db_and_scheduler(self, client, seeded_app):
-        jpost(client, "/api/schedules", self.SCHED)
-        flask_app = client.application
-        sched     = flask_app.config["SCHEDULER"]
+        jpost(client, "/api/programs", self.PROG)
+        sched = client.application.config["SCHEDULER"]
 
-        r = jdelete(client, "/api/schedules/1")
+        r = jdelete(client, "/api/programs/1")
         assert r.status_code == 204
-        assert data(jget(client, "/api/schedules")) == []
-        assert not sched.is_job_registered(schedule_id=1)
+        assert data(jget(client, "/api/programs")) == []
+        assert not sched.is_job_registered(program_id=1)
 
     def test_update_cron_updates_apscheduler_trigger(self, client, seeded_app):
-        jpost(client, "/api/schedules", self.SCHED)
-        jput(client, "/api/schedules/1", {"cron_expr": "0 20 * * *"})
-        flask_app = client.application
-        sched     = flask_app.config["SCHEDULER"]
-        info = sched.get_job_info(schedule_id=1)
+        jpost(client, "/api/programs", self.PROG)
+        jput(client, "/api/programs/1", {"cron_expr": "0 20 * * *"})
+        info = client.application.config["SCHEDULER"].get_job_info(program_id=1)
         assert "20" in str(info["trigger"])
+
+    def test_update_zones_replaces_atomically(self, client):
+        jpost(client, "/api/programs", self.PROG)
+        jput(client, "/api/programs/1", {
+            "zones": [{"zone_id": 1, "duration_s": 120}]
+        })
+        zones = data(jget(client, "/api/programs/1"))["zones"]
+        assert len(zones) == 1
+        assert zones[0]["zone_id"] == 1
 
 
 # ─── Run history ──────────────────────────────────────────────────────────────
@@ -413,7 +425,7 @@ class TestStartupCleanup:
 
         # Plant the zombie
         zombie = RunLog(
-            zone_id=1, triggered_by="schedule",
+            zone_id=1, triggered_by="manual",
             started_at=datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(hours=1),
             ended_at=None, status="running",
         )

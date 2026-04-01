@@ -13,15 +13,18 @@
   const S = {
     tab: "zones",
     zones: [],
-    schedules: [],
-    activeZone: null, // {zone_id, zone_name, elapsed_s, remaining_s, ...}
+    programs: [],
+    activeZone: null, // {zone_id, zone_name, elapsed_s, remaining_s}
+    activeProgram: null, // {program_id, program_name, step, total_steps, zone_id, zone_name, elapsed_s, remaining_s}
     runs: [],
     runsTotal: 0,
     runsOffset: 0,
-    // local countdown interpolation between polls
-    _countdownAt: null, // Date.now() when activeZone was last fetched
+    _countdownAt: null, // Date.now() when active state was last fetched
     _expandedZone: null, // zone_id whose run-form is open
   };
+
+  // Zone list being built in the create/edit program modal
+  let _modalZones = []; // [{zone_id, duration_m}, ...]
 
   let pollTimer = null;
   let countdownInt = null;
@@ -68,6 +71,7 @@
   function closeModal() {
     document.getElementById("modal-overlay").classList.add("hidden");
     document.getElementById("modal-content").innerHTML = "";
+    _modalZones = [];
   }
 
   // ─── Formatters ──────────────────────────────────────────────────────────
@@ -114,7 +118,6 @@
     const parts = expr.trim().split(/\s+/);
     if (parts.length !== 5) return expr;
     const [min, hr, , , dow] = parts;
-    // simple human descriptions for common patterns
     const time = () => {
       const h = parseInt(hr, 10);
       const m = parseInt(min, 10);
@@ -138,15 +141,16 @@
     return z ? z.name : `Zone ${zoneId}`;
   }
 
-  // ─── Active zone polling ─────────────────────────────────────────────────
+  // ─── Active zone/program polling ─────────────────────────────────────────
   async function fetchActive() {
-    const res = await api.get("/api/zones/active");
-    if (res.error) return;
-    S.activeZone = res.data;
+    const [zoneRes, progRes] = await Promise.all([
+      api.get("/api/zones/active"),
+      api.get("/api/programs/active"),
+    ]);
+    if (!zoneRes.error) S.activeZone = zoneRes.data;
+    if (!progRes.error) S.activeProgram = progRes.data;
     S._countdownAt = Date.now();
     renderHeader();
-
-    // also refresh zones list if tab is visible (updates is_active badge)
     if (S.tab === "zones") renderZonesTab();
   }
 
@@ -154,14 +158,15 @@
     if (pollTimer) return;
     pollTimer = setInterval(fetchActive, POLL_MS);
 
-    // local countdown between polls
     countdownInt = setInterval(() => {
-      if (!S.activeZone) return;
+      // Choose active source: program run takes priority, else manual zone
+      const active = S.activeProgram || S.activeZone;
+      if (!active) return;
       const elapsed = Math.floor((Date.now() - S._countdownAt) / 1000);
-      const remaining = Math.max(0, S.activeZone.remaining_s - elapsed);
-      const total = S.activeZone.elapsed_s + S.activeZone.remaining_s;
+      const remaining = Math.max(0, active.remaining_s - elapsed);
+      const total = active.elapsed_s + active.remaining_s;
 
-      // update header timer and progress only (cheap DOM update)
+      // Header timer + progress bar
       const timerEl = document.getElementById("hdr-timer");
       const progressEl = document.getElementById("run-progress-bar");
       if (timerEl) timerEl.textContent = fmtSecs(remaining);
@@ -170,14 +175,11 @@
         progressEl.style.width = `${pct}%`;
       }
 
-      // update inline zone card timer if visible
-      const cardTimerEl = document.getElementById(
-        `ztimer-${S.activeZone.zone_id}`,
-      );
+      // Zone card inline timer (when zone tab is showing)
+      const zoneId = active.zone_id;
+      const cardTimerEl = document.getElementById(`ztimer-${zoneId}`);
       if (cardTimerEl) cardTimerEl.textContent = fmtSecs(remaining);
-      const cardFillEl = document.getElementById(
-        `zprog-${S.activeZone.zone_id}`,
-      );
+      const cardFillEl = document.getElementById(`zprog-${zoneId}`);
       if (cardFillEl && total > 0) {
         const pct = Math.min(100, ((total - remaining) / total) * 100);
         cardFillEl.style.width = `${pct}%`;
@@ -197,27 +199,41 @@
     const progress = document.getElementById("run-progress-bar");
     if (!banner) return;
 
-    if (!S.activeZone) {
+    if (S.activeProgram) {
+      const ap = S.activeProgram;
+      const total = ap.elapsed_s + ap.remaining_s;
+      const pct = total > 0 ? Math.min(100, (ap.elapsed_s / total) * 100) : 0;
+      progress.style.width = `${pct}%`;
       banner.innerHTML = `
-        <div class="banner-idle">
-          <span class="dot"></span>
-          <span>Idle</span>
+        <div class="banner-active">
+          <div class="pulse-dot"></div>
+          <span class="banner-zone-name">${esc(ap.program_name)}</span>
+          <span class="banner-step">Zone ${ap.step + 1}/${ap.total_steps}</span>
+          <span class="banner-timer" id="hdr-timer">${fmtSecs(ap.remaining_s)}</span>
         </div>`;
-      progress.style.width = "0%";
       return;
     }
 
-    const az = S.activeZone;
-    const total = az.elapsed_s + az.remaining_s;
-    const pct = total > 0 ? Math.min(100, (az.elapsed_s / total) * 100) : 0;
-    progress.style.width = `${pct}%`;
+    if (S.activeZone) {
+      const az = S.activeZone;
+      const total = az.elapsed_s + az.remaining_s;
+      const pct = total > 0 ? Math.min(100, (az.elapsed_s / total) * 100) : 0;
+      progress.style.width = `${pct}%`;
+      banner.innerHTML = `
+        <div class="banner-active">
+          <div class="pulse-dot"></div>
+          <span class="banner-zone-name">${esc(az.zone_name)}</span>
+          <span class="banner-timer" id="hdr-timer">${fmtSecs(az.remaining_s)}</span>
+        </div>`;
+      return;
+    }
 
     banner.innerHTML = `
-      <div class="banner-active">
-        <div class="pulse-dot"></div>
-        <span class="banner-zone-name">${esc(az.zone_name)}</span>
-        <span class="banner-timer" id="hdr-timer">${fmtSecs(az.remaining_s)}</span>
+      <div class="banner-idle">
+        <span class="dot"></span>
+        <span>Idle</span>
       </div>`;
+    progress.style.width = "0%";
   }
 
   // ─── Zones tab ────────────────────────────────────────────────────────────
@@ -243,8 +259,9 @@
   }
 
   function zoneCard(zone) {
-    const isActive = S.activeZone && S.activeZone.zone_id === zone.id;
-    const isBusy = !!S.activeZone && !isActive; // another zone is running
+    const activeState = S.activeProgram || S.activeZone;
+    const isActive = activeState && activeState.zone_id === zone.id;
+    const isBusy = !!activeState && !isActive;
     const isDisabled = !zone.enabled;
     const isExpanded = S._expandedZone === zone.id;
 
@@ -258,21 +275,21 @@
     }
 
     let activeInfoHtml = "";
-    if (isActive) {
-      const az = S.activeZone;
-      const total = az.elapsed_s + az.remaining_s;
-      const pct = total > 0 ? Math.min(100, (az.elapsed_s / total) * 100) : 0;
+    if (isActive && activeState) {
+      const total = activeState.elapsed_s + activeState.remaining_s;
+      const pct =
+        total > 0 ? Math.min(100, (activeState.elapsed_s / total) * 100) : 0;
       activeInfoHtml = `
         <div class="zone-progress-track">
           <div class="zone-progress-fill" id="zprog-${zone.id}" style="width:${pct}%"></div>
         </div>
         <div class="zone-active-info">
           <div>
-            <div class="zone-timer-display" id="ztimer-${zone.id}">${fmtSecs(az.remaining_s)}</div>
+            <div class="zone-timer-display" id="ztimer-${zone.id}">${fmtSecs(activeState.remaining_s)}</div>
             <div class="zone-timer-label">remaining</div>
           </div>
           <div style="margin-left:auto; text-align:right;">
-            <div class="zone-timer-display text-muted" style="font-size:13px">${fmtSecs(az.elapsed_s)}</div>
+            <div class="zone-timer-display text-muted" style="font-size:13px">${fmtSecs(activeState.elapsed_s)}</div>
             <div class="zone-timer-label">elapsed</div>
           </div>
         </div>`;
@@ -280,16 +297,17 @@
 
     let actionsHtml;
     if (isActive) {
+      const stopLabel = S.activeProgram ? "■ Stop Program" : "■ Stop Zone";
       actionsHtml = `
         <div class="zone-actions">
           <button class="btn btn-stop btn-sm" data-action="deactivate" data-zone="${zone.id}">
-            ■ Stop Zone
+            ${stopLabel}
           </button>
         </div>`;
     } else {
       const runDisabled = isBusy || isDisabled ? "disabled" : "";
       const runTitle = isBusy
-        ? "Another zone is running"
+        ? "A zone is already running"
         : isDisabled
           ? "Zone is disabled"
           : "";
@@ -298,8 +316,7 @@
           <button class="btn btn-primary btn-sm"
                   data-action="${isExpanded ? "collapse" : "expand"}"
                   data-zone="${zone.id}"
-                  ${runDisabled}
-                  title="${runTitle}">
+                  ${runDisabled} title="${runTitle}">
             ${isExpanded ? "✕ Cancel" : "▶ Run Zone"}
           </button>
         </div>`;
@@ -332,84 +349,86 @@
       <div class="run-form">
         <label class="run-form-label">Duration</label>
         <div class="duration-row">
-          <input type="range"
-                 id="dur-slider-${zone.id}"
+          <input type="range" id="dur-slider-${zone.id}"
                  min="1" max="${maxMin}" value="${defMin}"
                  data-action="dur-change" data-zone="${zone.id}" />
           <span class="duration-display" id="dur-display-${zone.id}">${defMin}&nbsp;min</span>
         </div>
         <div class="run-form-actions">
           <button class="btn btn-primary btn-sm w-full"
-                  data-action="start-zone" data-zone="${zone.id}">
-            Start
-          </button>
+                  data-action="start-zone" data-zone="${zone.id}">Start</button>
         </div>
       </div>`;
   }
 
-  // ─── Schedules tab ────────────────────────────────────────────────────────
-  function renderSchedulesTab() {
+  // ─── Programs tab ─────────────────────────────────────────────────────────
+  function renderProgramsTab() {
     const main = document.getElementById("main-content");
-    if (S.tab !== "schedules") return;
+    if (S.tab !== "programs") return;
 
-    const items = S.schedules.map((s) => scheduleRow(s)).join("");
-
+    const items = S.programs.map((p) => programRow(p)).join("");
     main.innerHTML = `
       <div class="section-header">
-        <span class="section-title">${S.schedules.length} Schedule${S.schedules.length !== 1 ? "s" : ""}</span>
-        <button class="btn btn-primary btn-sm" data-action="open-create-schedule">
-          + New Schedule
-        </button>
+        <span class="section-title">${S.programs.length} Program${S.programs.length !== 1 ? "s" : ""}</span>
+        <button class="btn btn-primary btn-sm" data-action="open-create-program">+ New Program</button>
       </div>
       ${
-        S.schedules.length
+        S.programs.length
           ? `<div class="schedule-list">${items}</div>`
           : `<div class="empty-state">
              <div class="empty-state-icon">🗓</div>
-             <p>No schedules yet.<br>Create one to automate your zones.</p>
+             <p>No programs yet.<br>Create one to automate your zones.</p>
            </div>`
       }`;
   }
 
-  function scheduleRow(s) {
-    const zname = zoneName(s.zone_id);
-    const nextRun = s.next_run_at ? fmtDatetime(s.next_run_at) : "—";
-    const cronHuman = fmtCron(s.cron_expr);
+  function programRow(p) {
+    const cronHuman = fmtCron(p.cron_expr);
+    const nextRun = p.next_run_at ? fmtDatetime(p.next_run_at) : "—";
+    const isRunning = S.activeProgram?.program_id === p.id;
+
+    // Build zone chain summary: "Front (5m) → Back (10m)"
+    const chainParts = (p.zones || []).map((pz) => {
+      const name = zoneName(pz.zone_id);
+      return `${esc(name)}&nbsp;<span class="text-mono" style="font-size:11px">(${fmtDuration(pz.duration_s)})</span>`;
+    });
+    const chainHtml = chainParts.join(
+      ' <span style="color:var(--text-dim)">→</span> ',
+    );
 
     return `
-      <div class="schedule-card${s.enabled ? "" : " is-disabled"}" data-sched-id="${s.id}">
+      <div class="schedule-card${p.enabled ? "" : " is-disabled"}" data-prog-id="${p.id}">
         <div class="schedule-info">
-          <div class="schedule-name">${esc(s.name)}</div>
-          <div class="schedule-detail">
-            <span>💧 ${esc(zname)}</span>
-            <span>⏱ ${fmtDuration(s.duration_s)}</span>
-            <span title="${esc(s.cron_expr)}">🕐 ${esc(cronHuman)}</span>
+          <div class="schedule-name">
+            ${esc(p.name)}
+            ${isRunning ? '<span class="badge badge-active" style="margin-left:8px;font-size:10px">● Running</span>' : ""}
           </div>
-          <div class="schedule-detail" style="margin-top:4px">
-            <span class="schedule-cron">${esc(s.cron_expr)}</span>
-            ${s.next_run_at ? `<span class="schedule-next">next: ${nextRun}</span>` : ""}
+          <div class="schedule-detail" style="margin-top:6px;flex-wrap:wrap">
+            ${chainHtml}
+          </div>
+          <div class="schedule-detail" style="margin-top:5px">
+            <span class="schedule-cron">${esc(p.cron_expr)}</span>
+            <span title="${esc(cronHuman)}">🕐 ${esc(cronHuman)}</span>
+            <span>⏱ ${fmtDuration(p.total_duration_s)}</span>
+            ${p.next_run_at ? `<span class="schedule-next">next: ${nextRun}</span>` : ""}
           </div>
         </div>
         <div class="schedule-controls">
-          <label class="toggle" title="${s.enabled ? "Disable" : "Enable"} schedule">
-            <input type="checkbox" ${s.enabled ? "checked" : ""}
-                   data-action="toggle-schedule" data-sched="${s.id}" />
+          <label class="toggle" title="${p.enabled ? "Disable" : "Enable"} program">
+            <input type="checkbox" ${p.enabled ? "checked" : ""}
+                   data-action="toggle-program" data-prog="${p.id}" />
             <span class="toggle-track"></span>
           </label>
           <button class="btn btn-ghost btn-icon btn-sm"
-                  data-action="edit-schedule" data-sched="${s.id}"
-                  title="Edit schedule">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
-                 stroke="currentColor" stroke-width="2">
+                  data-action="edit-program" data-prog="${p.id}" title="Edit program">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
               <path d="M11 4H4a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h14a2 2 0 0 0 2-2v-7"/>
               <path d="M18.5 2.5a2.121 2.121 0 0 1 3 3L12 15l-4 1 1-4 9.5-9.5z"/>
             </svg>
           </button>
           <button class="btn btn-ghost btn-icon btn-sm"
-                  data-action="delete-schedule" data-sched="${s.id}"
-                  title="Delete schedule">
-            <svg viewBox="0 0 24 24" width="14" height="14" fill="none"
-                 stroke="currentColor" stroke-width="2">
+                  data-action="delete-program" data-prog="${p.id}" title="Delete program">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2">
               <polyline points="3 6 5 6 21 6"/>
               <path d="M19 6l-1 14H6L5 6"/>
               <path d="M10 11v6M14 11v6"/>
@@ -436,19 +455,13 @@
 
     const rows = S.runs
       .map((r) => {
-        const zname = zoneName(r.zone_id);
-        const status = r.status;
         return `
         <tr>
-          <td>${esc(zname)}</td>
-          <td>
-            <span class="badge badge-${r.triggered_by === "manual" ? "manual" : "schedule"}">
-              ${r.triggered_by}
-            </span>
-          </td>
+          <td>${esc(zoneName(r.zone_id))}</td>
+          <td><span class="badge badge-${r.triggered_by === "manual" ? "manual" : "program"}">${r.triggered_by}</span></td>
           <td class="td-muted" title="${fmtDatetime(r.started_at)}">${fmtRelative(r.started_at)}</td>
           <td class="td-mono">${r.actual_duration_s != null ? fmtDuration(r.actual_duration_s) : "—"}</td>
-          <td><span class="badge badge-${status}">${status}</span></td>
+          <td><span class="badge badge-${r.status}">${r.status}</span></td>
         </tr>`;
       })
       .join("");
@@ -463,13 +476,7 @@
       <div class="history-table-wrap">
         <table>
           <thead>
-            <tr>
-              <th>Zone</th>
-              <th>Triggered</th>
-              <th>Started</th>
-              <th>Duration</th>
-              <th>Status</th>
-            </tr>
+            <tr><th>Zone</th><th>Triggered</th><th>Started</th><th>Duration</th><th>Status</th></tr>
           </thead>
           <tbody>${rows}</tbody>
         </table>
@@ -477,11 +484,9 @@
       <div class="history-pagination">
         <span class="history-count">${start}–${end} of ${S.runsTotal}</span>
         <div class="flex gap-8">
-          <button class="btn btn-ghost btn-sm"
-                  data-action="history-prev"
+          <button class="btn btn-ghost btn-sm" data-action="history-prev"
                   ${S.runsOffset === 0 ? "disabled" : ""}>← Prev</button>
-          <button class="btn btn-ghost btn-sm"
-                  data-action="history-next"
+          <button class="btn btn-ghost btn-sm" data-action="history-next"
                   ${end >= S.runsTotal ? "disabled" : ""}>Next →</button>
         </div>
       </div>`;
@@ -491,7 +496,7 @@
   function render() {
     renderHeader();
     if (S.tab === "zones") renderZonesTab();
-    if (S.tab === "schedules") renderSchedulesTab();
+    if (S.tab === "programs") renderProgramsTab();
     if (S.tab === "history") renderHistoryTab();
   }
 
@@ -501,9 +506,9 @@
     if (!res.error) S.zones = res.data;
   }
 
-  async function loadSchedules() {
-    const res = await api.get("/api/schedules");
-    if (!res.error) S.schedules = res.data;
+  async function loadPrograms() {
+    const res = await api.get("/api/programs");
+    if (!res.error) S.programs = res.data;
   }
 
   async function loadHistory(offset = 0) {
@@ -517,9 +522,7 @@
     }
   }
 
-  // ─── Create schedule modal ────────────────────────────────────────────────
-  // Detect which preset tab a saved cron expression matches.
-  // Returns { preset: 'daily'|'weekdays'|'mwf'|'custom', timeVal: 'HH:MM' }
+  // ─── Program modal ────────────────────────────────────────────────────────
   function detectPreset(cronExpr) {
     const parts = (cronExpr || "").trim().split(/\s+/);
     if (parts.length !== 5) return { preset: "custom", timeVal: "06:00" };
@@ -535,134 +538,6 @@
     return { preset: "custom", timeVal };
   }
 
-  // Shared HTML for both create and edit modals.
-  // Pass null for sched when creating a new schedule.
-  function scheduleModalHtml(sched) {
-    const isEdit = sched !== null;
-    const title = isEdit ? "Edit Schedule" : "New Schedule";
-    const submitLabel = isEdit ? "Save Changes" : "Create Schedule";
-    const submitAction = isEdit
-      ? 'submit-edit-schedule" data-sched="' + sched.id + '"'
-      : 'submit-schedule"';
-    const defName = isEdit ? esc(sched.name) : "";
-    const defZone = isEdit ? sched.zone_id : 0;
-    const defDurMins = isEdit ? Math.round(sched.duration_s / 60) : 10;
-    const { preset: defPreset, timeVal: defTime } = isEdit
-      ? detectPreset(sched.cron_expr)
-      : { preset: "daily", timeVal: "06:00" };
-    const defCustomCron =
-      defPreset === "custom" && isEdit ? esc(sched.cron_expr) : "";
-
-    const zoneOptions = S.zones
-      .filter((z) => z.enabled || (isEdit && z.id === defZone))
-      .map(
-        (z) =>
-          '<option value="' +
-          z.id +
-          '"' +
-          (z.id === defZone ? " selected" : "") +
-          ">" +
-          esc(z.name) +
-          "</option>",
-      )
-      .join("");
-
-    const presetDefs = [
-      { key: "daily", label: "Daily" },
-      { key: "weekdays", label: "Weekdays" },
-      { key: "mwf", label: "Mon/Wed/Fri" },
-      { key: "custom", label: "Custom cron" },
-    ];
-    const presetBtns = presetDefs
-      .map(
-        (p) =>
-          '<button type="button" class="preset-btn' +
-          (p.key === defPreset ? " selected" : "") +
-          '" data-preset="' +
-          p.key +
-          '">' +
-          p.label +
-          "</button>",
-      )
-      .join("\n          ");
-
-    const showTime = defPreset !== "custom";
-    return (
-      '<div class="modal-title">' +
-      title +
-      "</div>" +
-      '<div class="form-group">' +
-      '<label class="form-label">Zone</label>' +
-      '<select id="sc-zone" class="form-select">' +
-      '<option value="">Select a zone…</option>' +
-      zoneOptions +
-      "</select>" +
-      "</div>" +
-      '<div class="form-group">' +
-      '<label class="form-label">Schedule name</label>' +
-      '<input id="sc-name" class="form-input" type="text" placeholder="e.g. Morning front lawn" value="' +
-      defName +
-      '" />' +
-      "</div>" +
-      '<div class="form-group">' +
-      '<label class="form-label">Frequency</label>' +
-      '<div class="cron-presets">' +
-      presetBtns +
-      "</div>" +
-      '<div id="sc-time-row" class="time-row" style="' +
-      (showTime ? "" : "display:none") +
-      '">' +
-      '<input id="sc-time" class="form-input" type="time" value="' +
-      defTime +
-      '" />' +
-      '<span class="text-muted" style="font-size:13px">local time</span>' +
-      "</div>" +
-      '<div id="sc-cron-row" style="' +
-      (showTime ? "display:none" : "") +
-      '">' +
-      '<input id="sc-cron" class="form-input" type="text" placeholder="e.g. 0 6 * * 1,3,5" value="' +
-      defCustomCron +
-      '" />' +
-      '<p class="form-hint">Standard 5-field cron: min hr dom mon dow</p>' +
-      "</div>" +
-      '<div id="sc-cron-error" class="form-error" style="display:none"></div>' +
-      "</div>" +
-      '<div class="form-group">' +
-      '<label class="form-label">Duration</label>' +
-      '<div class="duration-row">' +
-      '<input type="range" id="sc-dur-slider" min="1" max="30" value="' +
-      defDurMins +
-      '" data-action="sc-dur-change" />' +
-      '<span class="duration-display" id="sc-dur-display">' +
-      defDurMins +
-      "\u00a0min</span>" +
-      "</div>" +
-      "</div>" +
-      '<div class="form-actions">' +
-      '<button class="btn btn-ghost" data-action="close-modal">Cancel</button>' +
-      '<button class="btn btn-primary" data-action="' +
-      submitAction +
-      ">" +
-      submitLabel +
-      "</button>" +
-      "</div>"
-    );
-  }
-
-  function openCreateScheduleModal() {
-    openModal(scheduleModalHtml(null));
-  }
-
-  function openEditScheduleModal(schedId) {
-    const sched = S.schedules.find((s) => s.id === schedId);
-    if (!sched) {
-      toast("Schedule not found", "error");
-      return;
-    }
-    openModal(scheduleModalHtml(sched));
-  }
-
-  // Helper: read the cron expression out of the open modal form
   function getModalCronExpr() {
     const preset = document.querySelector(".preset-btn.selected")?.dataset
       .preset;
@@ -676,9 +551,160 @@
     return mm + " " + hh + " * * " + dow;
   }
 
+  // Build the zone-list section inside the modal
+  function zoneBuilderHtml() {
+    const zoneOpts = S.zones
+      .filter((z) => z.enabled)
+      .map((z) => `<option value="${z.id}">${esc(z.name)}</option>`)
+      .join("");
+
+    const steps = ["①", "②", "③", "④", "⑤", "⑥", "⑦", "⑧"];
+    const rows = _modalZones
+      .map((mz, i) => {
+        const opts = S.zones
+          .filter((z) => z.enabled)
+          .map(
+            (z) =>
+              `<option value="${z.id}"${z.id === mz.zone_id ? " selected" : ""}>${esc(z.name)}</option>`,
+          )
+          .join("");
+        return `
+        <div class="zone-builder-row">
+          <span class="zone-step-num">${steps[i] || i + 1}</span>
+          <select class="form-select" style="flex:1;padding:7px 10px"
+                  data-action="zone-select" data-zone-idx="${i}">${opts}</select>
+          <input type="number" class="form-input" style="width:70px;padding:7px 8px"
+                 min="1" max="30" value="${mz.duration_m}"
+                 data-action="zone-dur" data-zone-idx="${i}" />
+          <span style="font-size:12px;color:var(--text-muted);margin-left:2px">min</span>
+          <button type="button" class="btn btn-ghost btn-icon btn-sm"
+                  data-action="remove-zone" data-zone-idx="${i}"
+                  ${_modalZones.length <= 1 ? "disabled" : ""}
+                  title="Remove zone">
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2.5">
+              <line x1="18" y1="6" x2="6" y2="18"/><line x1="6" y1="6" x2="18" y2="18"/>
+            </svg>
+          </button>
+        </div>`;
+      })
+      .join("");
+
+    const totalMins = _modalZones.reduce(
+      (s, z) => s + (parseInt(z.duration_m) || 0),
+      0,
+    );
+
+    return `
+      <div class="zone-builder-rows">${rows}</div>
+      <div class="zone-builder-footer">
+        <button type="button" class="btn btn-ghost btn-sm" data-action="add-zone">+ Add Zone</button>
+        <span class="zone-total">Total: ${totalMins} min</span>
+      </div>`;
+  }
+
+  function programModalHtml(prog) {
+    const isEdit = prog !== null;
+    const title = isEdit ? "Edit Program" : "New Program";
+    const submitLabel = isEdit ? "Save Changes" : "Create Program";
+    const submitAction = isEdit
+      ? `submit-edit-program" data-prog="${prog.id}"`
+      : 'submit-program"';
+    const defName = isEdit ? esc(prog.name) : "";
+    const { preset: defPreset, timeVal: defTime } = isEdit
+      ? detectPreset(prog.cron_expr)
+      : { preset: "daily", timeVal: "06:00" };
+    const defCustomCron =
+      defPreset === "custom" && isEdit ? esc(prog.cron_expr) : "";
+    const showTime = defPreset !== "custom";
+
+    const presetDefs = [
+      { key: "daily", label: "Daily" },
+      { key: "weekdays", label: "Weekdays" },
+      { key: "mwf", label: "Mon/Wed/Fri" },
+      { key: "custom", label: "Custom cron" },
+    ];
+    const presetBtns = presetDefs
+      .map(
+        (p) =>
+          `<button type="button" class="preset-btn${p.key === defPreset ? " selected" : ""}" data-preset="${p.key}">${p.label}</button>`,
+      )
+      .join("\n          ");
+
+    return `
+      <div class="modal-title">${title}</div>
+      <div class="form-group">
+        <label class="form-label">Program name</label>
+        <input id="sc-name" class="form-input" type="text"
+               placeholder="e.g. Morning cycle" value="${defName}" />
+      </div>
+      <div class="form-group">
+        <label class="form-label">Frequency</label>
+        <div class="cron-presets">${presetBtns}</div>
+        <div id="sc-time-row" class="time-row" style="${showTime ? "" : "display:none"}">
+          <input id="sc-time" class="form-input" type="time" value="${defTime}" />
+          <span class="text-muted" style="font-size:13px">local time</span>
+        </div>
+        <div id="sc-cron-row" style="${showTime ? "display:none" : ""}">
+          <input id="sc-cron" class="form-input" type="text"
+                 placeholder="e.g. 0 6 * * 1,3,5" value="${defCustomCron}" />
+          <p class="form-hint">Standard 5-field cron: min hr dom mon dow</p>
+        </div>
+        <div id="sc-cron-error" class="form-error" style="display:none"></div>
+      </div>
+      <div class="form-group">
+        <label class="form-label">Zone sequence</label>
+        <div id="zone-builder">${zoneBuilderHtml()}</div>
+      </div>
+      <div class="form-actions">
+        <button class="btn btn-ghost" data-action="close-modal">Cancel</button>
+        <button class="btn btn-primary" data-action="${submitAction}>${submitLabel}</button>
+      </div>`;
+  }
+
+  function openCreateProgramModal() {
+    if (!S.zones.filter((z) => z.enabled).length) {
+      toast("No enabled zones available", "warn");
+      return;
+    }
+    _modalZones = [
+      { zone_id: S.zones.find((z) => z.enabled)?.id || 1, duration_m: 10 },
+    ];
+    openModal(programModalHtml(null));
+  }
+
+  function openEditProgramModal(progId) {
+    const prog = S.programs.find((p) => p.id === progId);
+    if (!prog) {
+      toast("Program not found", "error");
+      return;
+    }
+    _modalZones = (prog.zones || []).map((pz) => ({
+      zone_id: pz.zone_id,
+      duration_m: Math.round(pz.duration_s / 60) || 1,
+    }));
+    if (!_modalZones.length)
+      _modalZones = [{ zone_id: S.zones[0]?.id || 1, duration_m: 10 }];
+    openModal(programModalHtml(prog));
+  }
+
+  function refreshZoneBuilder() {
+    const el = document.getElementById("zone-builder");
+    if (el) el.innerHTML = zoneBuilderHtml();
+  }
+
+  function updateZoneTotal() {
+    const el = document.querySelector(".zone-total");
+    if (el) {
+      const total = _modalZones.reduce(
+        (s, z) => s + (parseInt(z.duration_m) || 0),
+        0,
+      );
+      el.textContent = "Total: " + total + " min";
+    }
+  }
+
   // ─── Event handling ───────────────────────────────────────────────────────
   function setupEvents() {
-    // Tab switching
     document.getElementById("tab-nav").addEventListener("click", (e) => {
       const btn = e.target.closest(".tab-btn");
       if (!btn) return;
@@ -691,12 +717,11 @@
         b.setAttribute("aria-selected", b.dataset.tab === tab);
       });
 
-      if (tab === "schedules") loadSchedules().then(renderSchedulesTab);
+      if (tab === "programs") loadPrograms().then(renderProgramsTab);
       else if (tab === "history") loadHistory(0).then(renderHistoryTab);
       else renderZonesTab();
     });
 
-    // Modal close
     document
       .getElementById("modal-close")
       .addEventListener("click", closeModal);
@@ -704,14 +729,13 @@
       if (e.target === document.getElementById("modal-overlay")) closeModal();
     });
 
-    // Delegated events on main content + modal
     document.addEventListener("click", handleClick);
     document.addEventListener("input", handleInput);
     document.addEventListener("change", handleChange);
   }
 
   function handleClick(e) {
-    // Cron preset buttons use data-preset, not data-action — handle first.
+    // Cron preset buttons use data-preset, not data-action
     const presetBtn = e.target.closest("[data-preset]");
     if (presetBtn) {
       document
@@ -731,14 +755,17 @@
 
     const action = el.dataset.action;
     const zoneId = el.dataset.zone ? parseInt(el.dataset.zone, 10) : null;
-    const schedId = el.dataset.sched ? parseInt(el.dataset.sched, 10) : null;
+    const progId = el.dataset.prog ? parseInt(el.dataset.prog, 10) : null;
+    const zoneIdx =
+      el.dataset.zoneIdx !== undefined
+        ? parseInt(el.dataset.zoneIdx, 10)
+        : null;
 
     switch (action) {
       // ── Zone run form ─────────────────────────────────────────────────
       case "expand":
         S._expandedZone = zoneId;
         renderZonesTab();
-        // scroll slider into view on mobile
         setTimeout(() => {
           document
             .getElementById(`dur-slider-${zoneId}`)
@@ -762,25 +789,41 @@
         deactivateZone();
         break;
 
-      // ── Schedules ─────────────────────────────────────────────────────
-      case "open-create-schedule":
-        openCreateScheduleModal();
+      // ── Zone builder (inside program modal) ───────────────────────────
+      case "add-zone":
+        _modalZones.push({
+          zone_id: S.zones.find((z) => z.enabled)?.id || 1,
+          duration_m: 10,
+        });
+        refreshZoneBuilder();
         break;
 
-      case "edit-schedule":
-        openEditScheduleModal(schedId);
+      case "remove-zone":
+        if (_modalZones.length > 1) {
+          _modalZones.splice(zoneIdx, 1);
+          refreshZoneBuilder();
+        }
         break;
 
-      case "delete-schedule":
-        if (confirm("Delete this schedule?")) deleteSchedule(schedId);
+      // ── Programs ──────────────────────────────────────────────────────
+      case "open-create-program":
+        openCreateProgramModal();
         break;
 
-      case "submit-schedule":
-        submitSchedule();
+      case "edit-program":
+        openEditProgramModal(progId);
         break;
 
-      case "submit-edit-schedule":
-        submitEditSchedule(schedId);
+      case "delete-program":
+        if (confirm("Delete this program?")) deleteProgram(progId);
+        break;
+
+      case "submit-program":
+        submitProgram();
+        break;
+
+      case "submit-edit-program":
+        submitEditProgram(progId);
         break;
 
       // ── History ───────────────────────────────────────────────────────
@@ -798,10 +841,6 @@
       case "close-modal":
         closeModal();
         break;
-
-      // ── Cron preset buttons ───────────────────────────────────────────
-      case undefined:
-        break;
     }
   }
 
@@ -809,26 +848,34 @@
     const el = e.target.closest("[data-action]");
     if (!el) return;
 
-    // Zone card duration slider
     if (el.dataset.action === "dur-change") {
-      const zoneId = parseInt(el.dataset.zone, 10);
-      const display = document.getElementById(`dur-display-${zoneId}`);
+      const display = document.getElementById(`dur-display-${el.dataset.zone}`);
       if (display) display.textContent = `${el.value}\u00a0min`;
     }
 
-    // Schedule modal duration slider
-    if (el.dataset.action === "sc-dur-change") {
-      const display = document.getElementById("sc-dur-display");
-      if (display) display.textContent = `${el.value}\u00a0min`;
+    if (el.dataset.action === "zone-dur") {
+      const idx = parseInt(el.dataset.zoneIdx, 10);
+      if (_modalZones[idx]) {
+        _modalZones[idx].duration_m = Math.max(1, parseInt(el.value) || 1);
+        updateZoneTotal();
+      }
     }
   }
 
   function handleChange(e) {
-    // Schedule toggle
-    const el = e.target.closest('[data-action="toggle-schedule"]');
-    if (el) {
-      const schedId = parseInt(el.dataset.sched, 10);
-      toggleSchedule(schedId);
+    // Program toggle checkbox
+    const toggleEl = e.target.closest('[data-action="toggle-program"]');
+    if (toggleEl) {
+      toggleProgram(parseInt(toggleEl.dataset.prog, 10));
+    }
+
+    // Zone select inside modal builder
+    const zoneSelEl = e.target.closest('[data-action="zone-select"]');
+    if (zoneSelEl) {
+      const idx = parseInt(zoneSelEl.dataset.zoneIdx, 10);
+      if (_modalZones[idx]) {
+        _modalZones[idx].zone_id = parseInt(zoneSelEl.value, 10);
+      }
     }
   }
 
@@ -849,149 +896,121 @@
   }
 
   async function deactivateZone() {
-    const activeId = S.activeZone?.zone_id;
+    const activeId = S.activeZone?.zone_id || S.activeProgram?.zone_id;
     const res = await api.post(`/api/zones/${activeId || 0}/deactivate`);
     if (res.error) {
       toast(res.error.message, "error");
       return;
     }
-    toast("Zone stopped");
+    const wasProg = !!S.activeProgram;
+    toast(wasProg ? "Program stopped" : "Zone stopped");
     S.activeZone = null;
+    S.activeProgram = null;
     renderHeader();
     await loadZones();
     renderZonesTab();
   }
 
-  // ─── Schedule actions ─────────────────────────────────────────────────────
-  async function submitSchedule() {
-    const zoneId = parseInt(document.getElementById("sc-zone")?.value, 10);
+  // ─── Program actions ──────────────────────────────────────────────────────
+  function _readModalForm() {
     const name = document.getElementById("sc-name")?.value?.trim();
     const cronExpr = getModalCronExpr();
-    const durMins = parseInt(
-      document.getElementById("sc-dur-slider")?.value || "10",
-      10,
-    );
     const errorEl = document.getElementById("sc-cron-error");
-
-    // clear previous error
     if (errorEl) {
       errorEl.style.display = "none";
       errorEl.textContent = "";
     }
 
-    if (!zoneId) {
-      toast("Please select a zone", "warn");
-      return;
-    }
     if (!name) {
-      toast("Please enter a schedule name", "warn");
-      return;
+      toast("Please enter a program name", "warn");
+      return null;
     }
     if (!cronExpr) {
       toast("Please enter a cron expression", "warn");
-      return;
+      return null;
+    }
+    if (!_modalZones.length) {
+      toast("Add at least one zone", "warn");
+      return null;
     }
 
-    const res = await api.post("/api/schedules", {
-      zone_id: zoneId,
-      name: name,
-      cron_expr: cronExpr,
-      duration_s: durMins * 60,
-    });
+    const zones = _modalZones.map((mz) => ({
+      zone_id: mz.zone_id,
+      duration_s: (parseInt(mz.duration_m) || 1) * 60,
+    }));
 
+    return { name, cron_expr: cronExpr, zones };
+  }
+
+  async function submitProgram() {
+    const body = _readModalForm();
+    if (!body) return;
+
+    const res = await api.post("/api/programs", body);
     if (res.error) {
-      if (res.error.code === "INVALID_CRON" && errorEl) {
-        errorEl.textContent = "Invalid cron expression — check the format";
-        errorEl.style.display = "block";
-        document.getElementById("sc-cron")?.classList.add("error");
+      if (res.error.code === "INVALID_CRON") {
+        const el = document.getElementById("sc-cron-error");
+        if (el) {
+          el.textContent = "Invalid cron expression";
+          el.style.display = "block";
+        }
       } else {
-        toast(res.error.message || "Failed to create schedule", "error");
+        toast(res.error.message || "Failed to create program", "error");
       }
       return;
     }
-
-    toast(`Schedule "${name}" created`);
+    toast(`Program "${body.name}" created`);
     closeModal();
-    await loadSchedules();
-    renderSchedulesTab();
+    await loadPrograms();
+    renderProgramsTab();
   }
 
-  async function submitEditSchedule(schedId) {
-    const zoneId = parseInt(document.getElementById("sc-zone")?.value, 10);
-    const name = document.getElementById("sc-name")?.value?.trim();
-    const cronExpr = getModalCronExpr();
-    const durMins = parseInt(
-      document.getElementById("sc-dur-slider")?.value || "10",
-      10,
-    );
-    const errorEl = document.getElementById("sc-cron-error");
+  async function submitEditProgram(progId) {
+    const body = _readModalForm();
+    if (!body) return;
 
-    if (errorEl) {
-      errorEl.style.display = "none";
-      errorEl.textContent = "";
-    }
-    if (!zoneId) {
-      toast("Please select a zone", "warn");
-      return;
-    }
-    if (!name) {
-      toast("Please enter a schedule name", "warn");
-      return;
-    }
-    if (!cronExpr) {
-      toast("Please enter a cron expression", "warn");
-      return;
-    }
-
-    const res = await api.put("/api/schedules/" + schedId, {
-      zone_id: zoneId,
-      name: name,
-      cron_expr: cronExpr,
-      duration_s: durMins * 60,
-    });
-
+    const res = await api.put(`/api/programs/${progId}`, body);
     if (res.error) {
-      if (res.error.code === "INVALID_CRON" && errorEl) {
-        errorEl.textContent = "Invalid cron expression — check the format";
-        errorEl.style.display = "block";
-        document.getElementById("sc-cron")?.classList.add("error");
+      if (res.error.code === "INVALID_CRON") {
+        const el = document.getElementById("sc-cron-error");
+        if (el) {
+          el.textContent = "Invalid cron expression";
+          el.style.display = "block";
+        }
       } else {
-        toast(res.error.message || "Failed to update schedule", "error");
+        toast(res.error.message || "Failed to update program", "error");
       }
       return;
     }
-
-    toast('Schedule "' + name + '" updated');
+    toast(`Program "${body.name}" updated`);
     closeModal();
-    await loadSchedules();
-    renderSchedulesTab();
+    await loadPrograms();
+    renderProgramsTab();
   }
 
-  async function toggleSchedule(schedId) {
-    const res = await api.patch(`/api/schedules/${schedId}/toggle`);
+  async function toggleProgram(progId) {
+    const res = await api.patch(`/api/programs/${progId}/toggle`);
     if (res.error) {
       toast(res.error.message, "error");
       return;
     }
-    const enabled = res.data.enabled;
-    toast(enabled ? "Schedule enabled" : "Schedule paused");
-    await loadSchedules();
-    renderSchedulesTab();
+    toast(res.data.enabled ? "Program enabled" : "Program paused");
+    await loadPrograms();
+    renderProgramsTab();
   }
 
-  async function deleteSchedule(schedId) {
-    const res = await api.delete(`/api/schedules/${schedId}`);
+  async function deleteProgram(progId) {
+    const res = await api.delete(`/api/programs/${progId}`);
     if (res.error) {
       toast(res.error.message || "Failed to delete", "error");
       return;
     }
-    toast("Schedule deleted");
-    await loadSchedules();
-    renderSchedulesTab();
+    toast("Program deleted");
+    await loadPrograms();
+    renderProgramsTab();
   }
 
   // ─── Utility ──────────────────────────────────────────────────────────────
-  // Simple HTML escape to prevent XSS from zone names etc.
   function esc(str) {
     if (str == null) return "";
     return String(str)
@@ -1006,7 +1025,6 @@
   async function init() {
     setupEvents();
 
-    // Load initial data in parallel
     await Promise.all([loadZones(), fetchActive()]);
 
     render();

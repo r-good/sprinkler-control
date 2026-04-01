@@ -139,7 +139,13 @@ def activate_zone(zone_id):
 
 @zones_bp.post("/api/zones/<int:zone_id>/deactivate")
 def deactivate_zone(zone_id):
-    _zm().deactivate()   # no-op if nothing running — always returns 200
+    # If a program is running, cancel the whole chain.
+    # Otherwise just stop the current manual zone activation.
+    runner = current_app.config.get("PROGRAM_RUNNER")
+    if runner and runner.get_active_program():
+        runner.cancel()
+    else:
+        _zm().deactivate()
     return ok({"zone_id": zone_id})
 
 
