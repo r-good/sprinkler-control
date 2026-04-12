@@ -22,6 +22,7 @@ ZONE_PINS: dict[int, int] = {
     6: 13,
     7: 19,
     8: 26,
+    9: 12
 }
 
 # SainSmart active-low relay board:

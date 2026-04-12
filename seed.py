@@ -24,6 +24,7 @@ ZONE_NAMES = {
     6: "Zone 6",
     7: "Zone 7",
     8: "Zone 8",
+    9: "Zone 9"
 }
 
 
