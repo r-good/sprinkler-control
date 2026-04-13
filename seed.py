@@ -16,15 +16,15 @@ from datetime import datetime, timezone
 
 
 ZONE_NAMES = {
-    1: "Zone 1",
-    2: "Zone 2",
-    3: "Zone 3",
-    4: "Zone 4",
-    5: "Zone 5",
-    6: "Zone 6",
-    7: "Zone 7",
-    8: "Zone 8",
-    9: "Zone 9"
+    1: "Backyard West",
+    2: "Backyard, Southwest",
+    3: "Backyard, Plums",
+    4: "Backyard, South-Maple",
+    5: "Backyard, Grapes-Drip",
+    6: "Front, 1",
+    7: "Front, 2",
+    8: "Front, 3",
+    9: "Front, Southeast-Apple"
 }
 
 
