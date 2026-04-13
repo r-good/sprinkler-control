@@ -9,7 +9,7 @@ import os
 # GPIO
 # ---------------------------------------------------------------------------
 # Set MOCK_GPIO=1 in environment, or flip the default here for dev work.
-MOCK_GPIO = os.environ.get("MOCK_GPIO", "1") == "1"
+MOCK_GPIO = os.environ.get("MOCK_GPIO", "0") == "1"
 
 # BCM pin number for each zone ID.
 # Pin assignments match the README hardware table.
