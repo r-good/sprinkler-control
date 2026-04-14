@@ -21,9 +21,9 @@ ZONE_NAMES = {
     3: "Backyard, Plums",
     4: "Backyard, South-Maple",
     5: "Backyard, Grapes-Drip",
-    6: "Front, 1",
-    7: "Front, 2",
-    8: "Front, 3",
+    6: "Front, North",
+    7: "Front, South",
+    8: "Front, Middle",
     9: "Front, Southeast-Apple"
 }
 
