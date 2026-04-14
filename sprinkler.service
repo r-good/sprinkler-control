@@ -4,10 +4,10 @@ After=network.target
 
 [Service]
 Type=simple
-User=pi
-WorkingDirectory=/home/pi/sprinkler
-ExecStartPre=/home/pi/sprinkler/venv/bin/python seed.py
-ExecStart=/home/pi/sprinkler/venv/bin/python app.py
+User=good
+WorkingDirectory=/home/good/sprinkler-control
+ExecStartPre=/home/good/sprinkler-control/venv/bin/python seed.py
+ExecStart=/home/good/sprinkler-control/venv/bin/python app.py
 Restart=on-failure
 RestartSec=5
 StandardOutput=journal
