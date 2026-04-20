@@ -386,6 +386,7 @@
     const cronHuman = fmtCron(p.cron_expr);
     const nextRun = p.next_run_at ? fmtDatetime(p.next_run_at) : "—";
     const isRunning = S.activeProgram?.program_id === p.id;
+    const isBusy = S.activeZone !== null || S.activeProgram !== null;
 
     // Build zone chain summary: "Front (5m) → Back (10m)"
     const chainParts = (p.zones || []).map((pz) => {
@@ -414,6 +415,11 @@
           </div>
         </div>
         <div class="schedule-controls">
+${
+  isRunning
+    ? `<button class="btn btn-danger btn-sm" data-action="cancel-program" title="Stop program">■ Stop</button>`
+    : `<button class="btn btn-primary btn-sm" data-action="run-program" data-prog="${p.id}" ${isBusy ? "disabled" : ""} title="Run now">▶ Run</button>`
+}
           <label class="toggle" title="${p.enabled ? "Disable" : "Enable"} program">
             <input type="checkbox" ${p.enabled ? "checked" : ""}
                    data-action="toggle-program" data-prog="${p.id}" />
@@ -818,6 +824,14 @@
         if (confirm("Delete this program?")) deleteProgram(progId);
         break;
 
+      case "run-program":
+        runProgram(progId);
+        break;
+
+      case "cancel-program":
+        cancelProgram();
+        break;
+
       case "submit-program":
         submitProgram();
         break;
@@ -1006,6 +1020,34 @@
       return;
     }
     toast("Program deleted");
+    await loadPrograms();
+    renderProgramsTab();
+  }
+
+  async function runProgram(progId) {
+    const res = await api.post(`/api/programs/${progId}/run`);
+    if (res.error) {
+      const msg =
+        res.error.code === "PROGRAM_BUSY" || res.error.code === "ZONE_BUSY"
+          ? "A zone or program is already running"
+          : res.error.message || "Failed to start program";
+      toast(msg, "error");
+      return;
+    }
+    toast("Program started");
+    await fetchActive();
+    await loadPrograms();
+    renderProgramsTab();
+  }
+
+  async function cancelProgram() {
+    const res = await api.post("/api/programs/active/cancel");
+    if (res.error) {
+      toast(res.error.message || "Failed to stop program", "error");
+      return;
+    }
+    toast("Program stopped");
+    await fetchActive();
     await loadPrograms();
     renderProgramsTab();
   }
