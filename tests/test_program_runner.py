@@ -33,12 +33,14 @@ State rules:
     concurrently — the ZoneBusyError from zone_manager propagates
     and the program is cancelled gracefully
 """
+
 import pytest
 from datetime import datetime, timezone, timedelta
 from unittest.mock import MagicMock, patch, call
 
 
 # ─── Fixtures / helpers ───────────────────────────────────────────────────────
+
 
 def make_runner(db, session, zone_manager=None):
     import program_runner as pr_mod
@@ -48,10 +50,18 @@ def make_runner(db, session, zone_manager=None):
         # MagicMock that also writes RunLog rows so DB-state tests work
         zm = MagicMock()
 
-        def _activate(zone_id, duration_s, triggered_by="manual", program_id=None):
+        def _activate(
+            zone_id,
+            duration_s,
+            triggered_by="manual",
+            program_id=None,
+            schedule_auto_off=True,
+        ):
             from models import RunLog
+
             log = RunLog(
-                zone_id=zone_id, program_id=program_id,
+                zone_id=zone_id,
+                program_id=program_id,
                 triggered_by=triggered_by,
                 started_at=datetime.now(timezone.utc).replace(tzinfo=None),
                 status="running",
@@ -73,13 +83,21 @@ def make_runner(db, session, zone_manager=None):
     return runner, sched
 
 
-def seed_program(session, *, program_id=1, name="Morning", cron="0 6 * * *",
-                 enabled=True, zones=None):
+def seed_program(
+    session, *, program_id=1, name="Morning", cron="0 6 * * *", enabled=True, zones=None
+):
     """Insert a Program with ProgramZone rows and return it."""
     from models import Program, ProgramZone
+
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    p = Program(id=program_id, name=name, cron_expr=cron,
-                enabled=enabled, created_at=now, updated_at=now)
+    p = Program(
+        id=program_id,
+        name=name,
+        cron_expr=cron,
+        enabled=enabled,
+        created_at=now,
+        updated_at=now,
+    )
     session.add(p)
     session.flush()
 
@@ -88,18 +106,21 @@ def seed_program(session, *, program_id=1, name="Morning", cron="0 6 * * *",
         {"zone_id": 2, "duration_s": 600},
     ]
     for i, spec in enumerate(zone_specs):
-        session.add(ProgramZone(
-            program_id=program_id,
-            zone_id=spec["zone_id"],
-            duration_s=spec["duration_s"],
-            position=i,
-        ))
+        session.add(
+            ProgramZone(
+                program_id=program_id,
+                zone_id=spec["zone_id"],
+                duration_s=spec["duration_s"],
+                position=i,
+            )
+        )
     session.commit()
     session.refresh(p)
     return p
 
 
 # ─── start() ─────────────────────────────────────────────────────────────────
+
 
 class TestProgramRunnerStart:
 
@@ -108,20 +129,25 @@ class TestProgramRunnerStart:
         seed_program(session)
         runner.start(program_id=1)
         runner.zone_manager.activate.assert_called_once_with(
-            zone_id=1, duration_s=300, triggered_by="program", program_id=1
+            zone_id=1,
+            duration_s=300,
+            triggered_by="program",
+            program_id=1,
+            schedule_auto_off=False,
         )
         sched.shutdown()
 
     def test_start_creates_run_log(self, db, session, two_zones):
         from models import RunLog
+
         runner, sched = make_runner(db, session)
         seed_program(session)
         runner.start(program_id=1)
         log = session.query(RunLog).one()
-        assert log.zone_id      == 1
-        assert log.program_id   == 1
+        assert log.zone_id == 1
+        assert log.program_id == 1
         assert log.triggered_by == "program"
-        assert log.status       == "running"
+        assert log.status == "running"
         sched.shutdown()
 
     def test_start_schedules_advance_job(self, db, session, two_zones):
@@ -136,6 +162,7 @@ class TestProgramRunnerStart:
 
     def test_start_unknown_program_raises(self, db, session):
         from program_runner import ProgramNotFoundError
+
         runner, sched = make_runner(db, session)
         with pytest.raises(ProgramNotFoundError):
             runner.start(program_id=999)
@@ -144,9 +171,16 @@ class TestProgramRunnerStart:
     def test_start_empty_program_raises(self, db, session):
         from program_runner import ProgramConfigError
         from models import Program
+
         now = datetime.now(timezone.utc).replace(tzinfo=None)
-        p = Program(id=1, name="Empty", cron_expr="0 6 * * *",
-                    enabled=True, created_at=now, updated_at=now)
+        p = Program(
+            id=1,
+            name="Empty",
+            cron_expr="0 6 * * *",
+            enabled=True,
+            created_at=now,
+            updated_at=now,
+        )
         session.add(p)
         session.commit()
         runner, sched = make_runner(db, session)
@@ -163,6 +197,7 @@ class TestProgramRunnerStart:
 
     def test_start_while_running_raises(self, db, session, two_zones):
         from program_runner import ProgramBusyError
+
         runner, sched = make_runner(db, session)
         seed_program(session, program_id=1)
         seed_program(session, program_id=2, zones=[{"zone_id": 1, "duration_s": 60}])
@@ -177,14 +212,15 @@ class TestProgramRunnerStart:
         runner.start(program_id=1)
         active = runner.get_active_program()
         assert active is not None
-        assert active["program_id"]   == 1
-        assert active["step"]         == 0
-        assert active["total_steps"]  == 2
-        assert active["zone_id"]      == 1
+        assert active["program_id"] == 1
+        assert active["step"] == 0
+        assert active["total_steps"] == 2
+        assert active["zone_id"] == 1
         sched.shutdown()
 
 
 # ─── advance() ───────────────────────────────────────────────────────────────
+
 
 class TestProgramRunnerAdvance:
 
@@ -204,24 +240,30 @@ class TestProgramRunnerAdvance:
         runner.zone_manager.reset_mock()
         runner.advance(program_id=1, step=1)
         runner.zone_manager.activate.assert_called_once_with(
-            zone_id=2, duration_s=600, triggered_by="program", program_id=1
+            zone_id=2,
+            duration_s=600,
+            triggered_by="program",
+            program_id=1,
+            schedule_auto_off=False,
         )
         sched.shutdown()
 
     def test_advance_completes_previous_run_log(self, db, session, two_zones):
         from models import RunLog
+
         runner, sched = make_runner(db, session)
         seed_program(session)
         runner.start(program_id=1)
         runner.advance(program_id=1, step=1)
         logs = session.query(RunLog).order_by(RunLog.id).all()
         # First log (zone 1) should be completed
-        assert logs[0].status   == "completed"
+        assert logs[0].status == "completed"
         assert logs[0].ended_at is not None
         sched.shutdown()
 
     def test_advance_creates_run_log_for_next_zone(self, db, session, two_zones):
         from models import RunLog
+
         runner, sched = make_runner(db, session)
         seed_program(session)
         runner.start(program_id=1)
@@ -229,7 +271,7 @@ class TestProgramRunnerAdvance:
         logs = session.query(RunLog).order_by(RunLog.id).all()
         assert len(logs) == 2
         assert logs[1].zone_id == 2
-        assert logs[1].status  == "running"
+        assert logs[1].status == "running"
         sched.shutdown()
 
     def test_advance_schedules_next_advance_job(self, db, session, two_zones):
@@ -250,13 +292,14 @@ class TestProgramRunnerAdvance:
         runner.start(program_id=1)
         runner.advance(program_id=1, step=1)
         runner.zone_manager.reset_mock()
-        runner.advance(program_id=1, step=2)   # past last zone
+        runner.advance(program_id=1, step=2)  # past last zone
         runner.zone_manager.deactivate.assert_called_once()
         assert runner.get_active_program() is None
         sched.shutdown()
 
     def test_advance_final_step_completes_last_run_log(self, db, session, two_zones):
         from models import RunLog
+
         runner, sched = make_runner(db, session)
         seed_program(session)
         runner.start(program_id=1)
@@ -272,7 +315,7 @@ class TestProgramRunnerAdvance:
         runner.start(program_id=1)
         runner.advance(program_id=1, step=1)
         active = runner.get_active_program()
-        assert active["step"]    == 1
+        assert active["step"] == 1
         assert active["zone_id"] == 2
         sched.shutdown()
 
@@ -283,12 +326,13 @@ class TestProgramRunnerAdvance:
         runner.start(program_id=1)
         runner.advance(program_id=1, step=1)
         runner.zone_manager.reset_mock()
-        runner.advance(program_id=1, step=1)   # duplicate — should be no-op
+        runner.advance(program_id=1, step=1)  # duplicate — should be no-op
         runner.zone_manager.deactivate.assert_not_called()
         sched.shutdown()
 
 
 # ─── cancel() ────────────────────────────────────────────────────────────────
+
 
 class TestProgramRunnerCancel:
 
@@ -312,12 +356,13 @@ class TestProgramRunnerCancel:
 
     def test_cancel_marks_running_logs_interrupted(self, db, session, two_zones):
         from models import RunLog
+
         runner, sched = make_runner(db, session)
         seed_program(session)
         runner.start(program_id=1)
         runner.cancel()
         log = session.query(RunLog).one()
-        assert log.status   == "interrupted"
+        assert log.status == "interrupted"
         assert log.ended_at is not None
         sched.shutdown()
 
@@ -331,7 +376,7 @@ class TestProgramRunnerCancel:
 
     def test_cancel_when_idle_is_noop(self, db, session):
         runner, sched = make_runner(db, session)
-        runner.cancel()   # nothing running — must not raise
+        runner.cancel()  # nothing running — must not raise
         sched.shutdown()
 
     def test_cancel_allows_new_program_to_start(self, db, session, two_zones):
@@ -340,12 +385,13 @@ class TestProgramRunnerCancel:
         runner.start(program_id=1)
         runner.cancel()
         runner.zone_manager.reset_mock()
-        runner.start(program_id=1)   # should not raise
+        runner.start(program_id=1)  # should not raise
         assert runner.get_active_program() is not None
         sched.shutdown()
 
 
 # ─── get_active_program() ─────────────────────────────────────────────────────
+
 
 class TestGetActiveProgram:
 
@@ -359,8 +405,16 @@ class TestGetActiveProgram:
         seed_program(session)
         runner.start(program_id=1)
         active = runner.get_active_program()
-        for key in ("program_id", "program_name", "step", "total_steps",
-                    "zone_id", "zone_name", "elapsed_s", "remaining_s"):
+        for key in (
+            "program_id",
+            "program_name",
+            "step",
+            "total_steps",
+            "zone_id",
+            "zone_name",
+            "elapsed_s",
+            "remaining_s",
+        ):
             assert key in active, f"missing key {key!r}"
         sched.shutdown()
 
@@ -369,7 +423,7 @@ class TestGetActiveProgram:
         seed_program(session)
         runner.start(program_id=1)
         active = runner.get_active_program()
-        assert active["elapsed_s"]   >= 0
+        assert active["elapsed_s"] >= 0
         assert active["remaining_s"] >= 0
         sched.shutdown()
 
@@ -385,11 +439,12 @@ class TestGetActiveProgram:
         seed_program(session)
         runner.start(program_id=1)
         active = runner.get_active_program()
-        assert active["zone_name"] == "Front lawn"   # matches conftest fixture
+        assert active["zone_name"] == "Front lawn"  # matches conftest fixture
         sched.shutdown()
 
 
 # ─── ZoneBusyError propagation ────────────────────────────────────────────────
+
 
 class TestZoneBusyHandling:
 
@@ -397,6 +452,7 @@ class TestZoneBusyHandling:
         """If zone_manager raises ZoneBusyError (manual run in progress),
         start() should propagate it cleanly without leaving broken state."""
         from zone_manager import ZoneBusyError
+
         zm = MagicMock()
         zm.activate.side_effect = ZoneBusyError("zone busy")
         runner, sched = make_runner(db, session, zone_manager=zm)
