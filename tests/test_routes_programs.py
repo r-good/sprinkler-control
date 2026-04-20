@@ -322,3 +322,99 @@ class TestDeleteProgram:
 
     def test_delete_404(self, client_with_two_zones):
         assert jdelete(client_with_two_zones, "/api/programs/999").status_code == 404
+
+# ─── POST /api/programs/:id/run ───────────────────────────────────────────────
+
+DISABLED_PROGRAM = {**VALID_PROGRAM, "enabled": False}
+
+ONE_ZONE_PROGRAM = {
+    "name":      "Single zone",
+    "cron_expr": "0 7 * * *",
+    "zones": [{"zone_id": 1, "duration_s": 300}],
+}
+
+
+class TestRunProgram:
+
+    def test_run_200(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        r = jpost(client_with_two_zones, "/api/programs/1/run")
+        assert r.status_code == 200
+
+    def test_run_returns_active_state(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        d = data(jpost(client_with_two_zones, "/api/programs/1/run"))
+        assert d["program_id"]  == 1
+        assert d["step"]        == 0
+        assert d["total_steps"] == 2
+        assert "zone_id"     in d
+        assert "elapsed_s"   in d
+        assert "remaining_s" in d
+
+    def test_run_makes_program_active(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        jpost(client_with_two_zones, "/api/programs/1/run")
+        active = data(jget(client_with_two_zones, "/api/programs/active"))
+        assert active is not None
+        assert active["program_id"] == 1
+
+    def test_run_404_unknown_program(self, client_with_two_zones):
+        r = jpost(client_with_two_zones, "/api/programs/999/run")
+        assert r.status_code == 404
+        assert err(r)["code"] == "PROGRAM_NOT_FOUND"
+
+    def test_run_409_when_program_already_running(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        jpost(client_with_two_zones, "/api/programs/1/run")
+        # Second run attempt while first is still active
+        r = jpost(client_with_two_zones, "/api/programs/1/run")
+        assert r.status_code == 409
+        assert err(r)["code"] == "PROGRAM_BUSY"
+
+    def test_run_409_when_zone_busy(self, client_with_two_zones, app):
+        # Activate zone 1 manually so it's occupied when the program tries to start
+        app.config["ZONE_MANAGER"].activate(zone_id=1, duration_s=60, triggered_by="manual")
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        r = jpost(client_with_two_zones, "/api/programs/1/run")
+        assert r.status_code == 409
+        assert err(r)["code"] == "ZONE_BUSY"
+
+    def test_run_disabled_program_succeeds(self, client_with_two_zones):
+        # Manual run should bypass the enabled flag
+        jpost(client_with_two_zones, "/api/programs", DISABLED_PROGRAM)
+        r = jpost(client_with_two_zones, "/api/programs/1/run")
+        assert r.status_code == 200
+
+    def test_run_disabled_program_makes_active(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", DISABLED_PROGRAM)
+        jpost(client_with_two_zones, "/api/programs/1/run")
+        assert data(jget(client_with_two_zones, "/api/programs/active")) is not None
+
+
+# ─── POST /api/programs/active/cancel ────────────────────────────────────────
+
+class TestCancelProgram:
+
+    def test_cancel_200(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        jpost(client_with_two_zones, "/api/programs/1/run")
+        r = jpost(client_with_two_zones, "/api/programs/active/cancel")
+        assert r.status_code == 200
+
+    def test_cancel_clears_active(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        jpost(client_with_two_zones, "/api/programs/1/run")
+        jpost(client_with_two_zones, "/api/programs/active/cancel")
+        assert data(jget(client_with_two_zones, "/api/programs/active")) is None
+
+    def test_cancel_idle_is_safe_noop(self, client_with_two_zones):
+        # No program running — cancel should still return 200
+        r = jpost(client_with_two_zones, "/api/programs/active/cancel")
+        assert r.status_code == 200
+
+    def test_cancel_allows_immediate_rerun(self, client_with_two_zones):
+        jpost(client_with_two_zones, "/api/programs", VALID_PROGRAM)
+        jpost(client_with_two_zones, "/api/programs/1/run")
+        jpost(client_with_two_zones, "/api/programs/active/cancel")
+        r = jpost(client_with_two_zones, "/api/programs/1/run")
+        assert r.status_code == 200

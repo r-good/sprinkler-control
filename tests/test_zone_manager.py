@@ -412,3 +412,96 @@ class TestGpioInteraction:
         zm.startup_cleanup()
         calls = zm.gpio.get_call_log()
         assert any(c["action"] == "all_off" for c in calls)
+
+# ---------------------------------------------------------------------------
+# Auto-off: zone deactivates automatically after duration_s
+# ---------------------------------------------------------------------------
+
+class TestAutoOff:
+    """
+    The ZoneManager must schedule a timer on manual activate() that calls
+    deactivate() after duration_s seconds.  ProgramRunner passes
+    schedule_auto_off=False and manages its own timing via APScheduler.
+    """
+
+    def _make_zm_with_capturing_timer(self, session):
+        """
+        Return (zm, captured_timers) where captured_timers accumulates every
+        CapturingTimer instance created so tests can fire them manually.
+        """
+        import importlib
+        import zone_manager as zm_mod
+        importlib.reload(zm_mod)
+
+        captured = []
+
+        class CapturingTimer:
+            def __init__(self, delay, fn):
+                self.delay = delay
+                self.fn    = fn
+                self.cancelled = False
+                captured.append(self)
+
+            def start(self):   pass
+            def cancel(self):  self.cancelled = True
+
+        zm_mod.threading.Timer = CapturingTimer
+        zm = zm_mod.ZoneManager(session=session)
+        return zm, captured
+
+    # ── Timer is created on activate ──────────────────────────────────────
+
+    def test_timer_created_on_activate(self, db, session, zone):
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60)
+        assert len(captured) == 1
+
+    def test_timer_delay_matches_duration(self, db, session, zone):
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=300)
+        assert captured[0].delay == 300
+
+    # ── Timer callback deactivates the zone ───────────────────────────────
+
+    def test_auto_off_clears_active_zone(self, db, session, zone):
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60)
+        captured[0].fn()          # simulate timer firing
+        assert zm.get_active_zone() is None
+
+    def test_auto_off_marks_run_log_completed(self, db, session, zone):
+        from models import RunLog
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60)
+        captured[0].fn()
+        log = session.query(RunLog).one()
+        assert log.status == "completed"
+        assert log.ended_at is not None
+
+    def test_auto_off_calls_gpio_deactivate(self, db, session, zone):
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60)
+        captured[0].fn()
+        calls = zm.gpio.get_call_log()
+        assert any(c["action"] == "deactivate" and c["zone_id"] == 1 for c in calls)
+
+    # ── Manual deactivate cancels the pending timer ───────────────────────
+
+    def test_manual_deactivate_cancels_timer(self, db, session, zone):
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60)
+        zm.deactivate()
+        assert captured[0].cancelled
+
+    def test_timer_not_created_when_schedule_auto_off_false(self, db, session, zone):
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60, schedule_auto_off=False)
+        assert len(captured) == 0
+
+    def test_deactivate_after_auto_off_is_safe_noop(self, db, session, zone):
+        """If timer already fired, a subsequent manual deactivate must not raise."""
+        zm, captured = self._make_zm_with_capturing_timer(session)
+        zm.activate(zone_id=1, duration_s=60)
+        captured[0].fn()          # auto-off fires
+        result = zm.deactivate()  # nothing active now
+        assert result is None

@@ -82,10 +82,11 @@ class ZoneManager:
         self._lock = threading.Lock()
 
         # In-memory state — single source of truth for current active zone
-        self._active_zone_id: Optional[int]    = None
+        self._active_zone_id: Optional[int]      = None
         self._active_started_at: Optional[datetime] = None
-        self._active_duration_s: Optional[int] = None
-        self._active_run_log_id: Optional[int] = None
+        self._active_duration_s: Optional[int]   = None
+        self._active_run_log_id: Optional[int]   = None
+        self._auto_off_timer: Optional[threading.Timer] = None
 
     # ------------------------------------------------------------------
     # Public API
@@ -97,9 +98,16 @@ class ZoneManager:
         duration_s: int,
         triggered_by: str = "manual",
         program_id: Optional[int] = None,
+        schedule_auto_off: bool = True,
     ) -> int:
         """
         Activate a zone for *duration_s* seconds.
+
+        Parameters
+        ----------
+        schedule_auto_off : If True (default), a timer is scheduled to call
+            deactivate() automatically after duration_s seconds.  Pass False
+            when the caller manages its own timing (e.g. ProgramRunner).
 
         Returns the RunLog.id for the started run.
         Raises ZoneNotFoundError, ZoneDisabledError, ZoneBusyError, DurationError.
@@ -153,10 +161,17 @@ class ZoneManager:
             self.gpio.activate(zone_id)
 
             # Update in-memory state last (after everything else succeeded)
-            self._active_zone_id  = zone_id
+            self._active_zone_id    = zone_id
             self._active_started_at = now
             self._active_duration_s = duration_s
             self._active_run_log_id = run_log.id
+
+            # Schedule auto-off unless caller manages its own timing
+            if schedule_auto_off:
+                t = threading.Timer(duration_s, self._auto_deactivate)
+                t.daemon = True
+                self._auto_off_timer = t
+                t.start()
 
             return run_log.id
 
@@ -170,6 +185,11 @@ class ZoneManager:
             if self._active_zone_id is None:
                 return None
 
+            # Cancel pending auto-off timer if one is running
+            if self._auto_off_timer is not None:
+                self._auto_off_timer.cancel()
+                self._auto_off_timer = None
+
             zone_id      = self._active_zone_id
             run_log_id   = self._active_run_log_id
             started_at   = self._active_started_at
@@ -178,7 +198,7 @@ class ZoneManager:
             self.gpio.deactivate(zone_id)
 
             # Clear in-memory state
-            self._active_zone_id   = None
+            self._active_zone_id    = None
             self._active_started_at = None
             self._active_duration_s = None
             self._active_run_log_id = None
@@ -244,6 +264,14 @@ class ZoneManager:
             self._session.commit()
 
         return len(zombies)
+
+    # ------------------------------------------------------------------
+    # Private
+    # ------------------------------------------------------------------
+
+    def _auto_deactivate(self) -> None:
+        """Called by the threading.Timer when a zone's duration expires."""
+        self.deactivate()
 
 
 # ---------------------------------------------------------------------------

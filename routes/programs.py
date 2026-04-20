@@ -260,3 +260,34 @@ def run_history():
         "limit":  limit,
         "offset": offset,
     })
+
+@programs_bp.post("/api/programs/active/cancel")
+def cancel_program():
+    runner = _runner()
+    if runner:
+        runner.cancel()
+    return ok(None)
+
+@programs_bp.post("/api/programs/<int:program_id>/run")
+def run_program(program_id):
+    sess = _session()
+    if sess.get(Program, program_id) is None:
+        return err("PROGRAM_NOT_FOUND", f"Program {program_id} not found.", 404)
+ 
+    runner = _runner()
+    try:
+        runner.start(program_id=program_id, force=True)
+    except Exception as exc:
+        from program_runner import ProgramBusyError, ProgramConfigError
+        from zone_manager import ZoneBusyError
+        if isinstance(exc, ProgramBusyError):
+            return err(exc.code, exc.message, 409)
+        if isinstance(exc, ZoneBusyError):
+            return err(exc.code, exc.message, 409)
+        if isinstance(exc, ProgramConfigError):
+            return err(exc.code, exc.message, 400)
+        raise
+ 
+    return ok(runner.get_active_program())
+ 
+ 

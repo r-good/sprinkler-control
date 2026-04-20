@@ -19,6 +19,8 @@ from sqlalchemy.orm import Session
 
 from models import Program
 
+import config
+
 logger = logging.getLogger(__name__)
 
 
@@ -81,7 +83,7 @@ class Scheduler:
         job_stores = self._build_job_stores(job_store)
         self._scheduler = BackgroundScheduler(
             jobstores=job_stores,
-            timezone="UTC",
+            timezone=config.TIMEZONE,
         )
 
     # ── Lifecycle ─────────────────────────────────────────────────────────────
@@ -107,7 +109,7 @@ class Scheduler:
             raise ProgramNotFoundError(f"Program {program_id} does not exist.")
 
         validate_cron(row.cron_expr)
-        trigger = CronTrigger.from_crontab(row.cron_expr, timezone="UTC")
+        trigger = CronTrigger.from_crontab(row.cron_expr, timezone=config.TIMEZONE)
         func    = self._make_job_func(program_id)
 
         self._scheduler.add_job(
@@ -163,7 +165,7 @@ class Scheduler:
         job = self._scheduler.get_job(_job_id(program_id))
         if job is None or job.next_run_time is None:
             return None
-        return job.next_run_time.replace(tzinfo=None)
+        return job.next_run_time.astimezone(timezone.utc).replace(tzinfo=None)
 
     def get_job_info(self, program_id: int) -> Optional[dict]:
         job = self._scheduler.get_job(_job_id(program_id))

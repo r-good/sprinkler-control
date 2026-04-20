@@ -82,12 +82,18 @@ class ProgramRunner:
 
     # ── Public API ────────────────────────────────────────────────────────────
 
-    def start(self, program_id: int) -> None:
-        """Activate the first zone in a program and schedule the first advance."""
+    def start(self, program_id: int, *, force: bool = False) -> None:
+        """Activate the first zone in a program and schedule the first advance.
+
+        Parameters
+        ----------
+        force : If True, run even when the program is disabled (used for
+                manual runs triggered via the API).
+        """
         with self._lock:
             program = self._load_program(program_id)
 
-            if not program.enabled:
+            if not program.enabled and not force:
                 logger.info("Program %s is disabled — skipping", program_id)
                 return
 
@@ -108,6 +114,7 @@ class ProgramRunner:
                 duration_s=first_pz.duration_s,
                 triggered_by="program",
                 program_id=program_id,
+                schedule_auto_off=False,  # ProgramRunner manages its own timing
             )
 
             now = _utcnow()
@@ -153,6 +160,7 @@ class ProgramRunner:
                     duration_s=next_pz.duration_s,
                     triggered_by="program",
                     program_id=program_id,
+                    schedule_auto_off=False,  # ProgramRunner manages its own timing
                 )
             except Exception as exc:
                 logger.error("Program %s advance to step %s failed: %s", program_id, step, exc)

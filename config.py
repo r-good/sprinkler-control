@@ -48,3 +48,4 @@ ABSOLUTE_MAX_DURATION_S = 3600  # hard ceiling regardless of per-zone setting
 DEBUG = os.environ.get("DEBUG", "0") == "1"
 HOST  = os.environ.get("HOST", "0.0.0.0")
 PORT  = int(os.environ.get("PORT", "5000"))
+TIMEZONE = os.environ.get("TIMEZONE", "America/Denver")
