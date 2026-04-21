@@ -218,6 +218,39 @@ class TestProgramRunnerStart:
         assert active["zone_id"] == 1
         sched.shutdown()
 
+    def test_start_postconditions_are_all_met(self, db, session, two_zones):
+        """After start() returns, three things must ALL be true simultaneously:
+          1. zone_manager.activate was called (zone is on)
+          2. an advance job is registered in the scheduler
+          3. get_active_program() returns the running program
+
+        Checking these together catches partial-commit bugs where one step
+        succeeds but a later step raises, leaving the zone on with no timer
+        (the symptom: zone runs indefinitely and can't be stopped cleanly)."""
+        runner, sched = make_runner(db, session)
+        seed_program(session)
+
+        runner.start(program_id=1)
+
+        # 1 — zone activated
+        runner.zone_manager.activate.assert_called_once()
+
+        # 2 — advance job is live in the scheduler
+        job_id = runner.advance_job_id(program_id=1)
+        assert job_id is not None, "advance job was not registered after start()"
+        assert sched._scheduler.get_job(job_id) is not None, (
+            "advance job id returned but job not found in scheduler — "
+            "zone will run indefinitely"
+        )
+
+        # 3 — program state is consistent
+        active = runner.get_active_program()
+        assert active is not None, "get_active_program() is None after start()"
+        assert active["program_id"] == 1
+        assert active["step"] == 0
+
+        sched.shutdown()
+
 
 # ─── advance() ───────────────────────────────────────────────────────────────
 

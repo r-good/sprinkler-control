@@ -6,6 +6,7 @@ Job IDs follow the convention "program_<id>" so they're stable across restarts.
 
 When a cron fires, it calls program_runner.start(program_id).
 """
+
 from __future__ import annotations
 
 import logging
@@ -26,16 +27,21 @@ logger = logging.getLogger(__name__)
 
 # ─── Exceptions ───────────────────────────────────────────────────────────────
 
+
 class SchedulerError(Exception):
     code: str = "SCHEDULER_ERROR"
+
     def __init__(self, message: str) -> None:
         super().__init__(message)
         self.message = message
+
     def __str__(self) -> str:
         return f"[{self.code}] {self.message}"
 
+
 class InvalidCronError(SchedulerError):
     code = "INVALID_CRON"
+
 
 class ProgramNotFoundError(SchedulerError):
     code = "PROGRAM_NOT_FOUND"
@@ -43,14 +49,13 @@ class ProgramNotFoundError(SchedulerError):
 
 # ─── Standalone validator ─────────────────────────────────────────────────────
 
+
 def validate_cron(cron_expr: str) -> None:
     """Raise InvalidCronError if cron_expr is not a valid 5-field expression."""
     try:
         CronTrigger.from_crontab(cron_expr)
     except Exception as exc:
-        raise InvalidCronError(
-            f"Invalid cron expression {cron_expr!r}: {exc}"
-        ) from exc
+        raise InvalidCronError(f"Invalid cron expression {cron_expr!r}: {exc}") from exc
 
 
 # ─── Scheduler ────────────────────────────────────────────────────────────────
@@ -73,10 +78,10 @@ class Scheduler:
         session: Session,
         zone_manager=None,
         program_runner=None,
-        job_store: str = "sqlalchemy",
+        job_store: str = "memory",
     ) -> None:
-        self._session        = session
-        self._zone_manager   = zone_manager
+        self._session = session
+        self._zone_manager = zone_manager
         self._program_runner = program_runner
         self._job_funcs: dict[int, callable] = {}
 
@@ -110,7 +115,7 @@ class Scheduler:
 
         validate_cron(row.cron_expr)
         trigger = CronTrigger.from_crontab(row.cron_expr, timezone=config.TIMEZONE)
-        func    = self._make_job_func(program_id)
+        func = self._make_job_func(program_id)
 
         self._scheduler.add_job(
             func=func,
@@ -171,7 +176,11 @@ class Scheduler:
         job = self._scheduler.get_job(_job_id(program_id))
         if job is None:
             return None
-        return {"trigger": job.trigger, "next_run_time": job.next_run_time, "id": job.id}
+        return {
+            "trigger": job.trigger,
+            "next_run_time": job.next_run_time,
+            "id": job.id,
+        }
 
     # ── Test helper ───────────────────────────────────────────────────────────
 
@@ -192,8 +201,13 @@ class Scheduler:
                 if self._program_runner is not None:
                     self._program_runner.start(program_id=program_id)
             except Exception as exc:
-                logger.warning("Program %s job suppressed exception: %s: %s",
-                               program_id, type(exc).__name__, exc)
+                logger.warning(
+                    "Program %s job suppressed exception: %s: %s",
+                    program_id,
+                    type(exc).__name__,
+                    exc,
+                )
+
         return _run
 
     def _require_program(self, program_id: int) -> Program:
@@ -207,6 +221,7 @@ class Scheduler:
             return {"default": MemoryJobStore()}
         from apscheduler.jobstores.sqlalchemy import SQLAlchemyJobStore
         import config
+
         return {"default": SQLAlchemyJobStore(url=config.DATABASE_URL)}
 
 
