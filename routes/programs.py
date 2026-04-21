@@ -1,6 +1,7 @@
 """
 Program routes: /api/programs/*
 """
+
 from datetime import datetime, timezone
 
 from flask import Blueprint, current_app, request
@@ -12,9 +13,16 @@ from scheduler import validate_cron, InvalidCronError
 programs_bp = Blueprint("programs", __name__)
 
 
-def _session():    return current_app.config["SESSION"]
-def _scheduler():  return current_app.config["SCHEDULER"]
-def _runner():     return current_app.config["PROGRAM_RUNNER"]
+def _session():
+    return current_app.config["SESSION"]
+
+
+def _scheduler():
+    return current_app.config["SCHEDULER"]
+
+
+def _runner():
+    return current_app.config["PROGRAM_RUNNER"]
 
 
 def _next_run(program_id):
@@ -24,14 +32,14 @@ def _next_run(program_id):
 
 def _serialize_program(p, *, include_zones=False):
     d = {
-        "id":               p.id,
-        "name":             p.name,
-        "cron_expr":        p.cron_expr,
-        "enabled":          p.enabled,
+        "id": p.id,
+        "name": p.name,
+        "cron_expr": p.cron_expr,
+        "enabled": p.enabled,
         "total_duration_s": p.total_duration_s,
-        "next_run_at":      _iso(_next_run(p.id)),
-        "created_at":       _iso(p.created_at),
-        "updated_at":       _iso(p.updated_at),
+        "next_run_at": _iso(_next_run(p.id)),
+        "created_at": _iso(p.created_at),
+        "updated_at": _iso(p.updated_at),
     }
     if include_zones:
         d["zones"] = [_serialize_pz(pz) for pz in p.zones]
@@ -42,11 +50,11 @@ def _serialize_program(p, *, include_zones=False):
 
 def _serialize_pz(pz):
     return {
-        "id":         pz.id,
-        "zone_id":    pz.zone_id,
-        "zone_name":  pz.zone.name if pz.zone else f"Zone {pz.zone_id}",
+        "id": pz.id,
+        "zone_id": pz.zone_id,
+        "zone_name": pz.zone.name if pz.zone else f"Zone {pz.zone_id}",
         "duration_s": pz.duration_s,
-        "position":   pz.position,
+        "position": pz.position,
     }
 
 
@@ -76,21 +84,24 @@ def _replace_zones(program, zone_specs, session):
         session.delete(pz)
     session.flush()
     for i, spec in enumerate(zone_specs):
-        session.add(ProgramZone(
-            program_id=program.id,
-            zone_id=spec["zone_id"],
-            duration_s=spec["duration_s"],
-            position=i,
-        ))
+        session.add(
+            ProgramZone(
+                program_id=program.id,
+                zone_id=spec["zone_id"],
+                duration_s=spec["duration_s"],
+                position=i,
+            )
+        )
     session.flush()
     session.refresh(program)
 
 
 # ─── Routes ───────────────────────────────────────────────────────────────────
 
+
 @programs_bp.get("/api/programs")
 def list_programs():
-    sess     = _session()
+    sess = _session()
     programs = sess.query(Program).order_by(Program.id).all()
     return ok([_serialize_program(p) for p in programs])
 
@@ -128,10 +139,12 @@ def create_program():
         return zone_err
 
     now = datetime.now(timezone.utc).replace(tzinfo=None)
-    p   = Program(
-        name=body["name"], cron_expr=body["cron_expr"],
+    p = Program(
+        name=body["name"],
+        cron_expr=body["cron_expr"],
         enabled=body.get("enabled", True),
-        created_at=now, updated_at=now,
+        created_at=now,
+        updated_at=now,
     )
     sess.add(p)
     sess.flush()
@@ -152,7 +165,7 @@ def create_program():
 @programs_bp.put("/api/programs/<int:program_id>")
 def update_program(program_id):
     sess = _session()
-    p    = sess.get(Program, program_id)
+    p = sess.get(Program, program_id)
     if p is None:
         return err("PROGRAM_NOT_FOUND", f"Program {program_id} not found.", 404)
 
@@ -195,11 +208,11 @@ def update_program(program_id):
 @programs_bp.patch("/api/programs/<int:program_id>/toggle")
 def toggle_program(program_id):
     sess = _session()
-    p    = sess.get(Program, program_id)
+    p = sess.get(Program, program_id)
     if p is None:
         return err("PROGRAM_NOT_FOUND", f"Program {program_id} not found.", 404)
 
-    p.enabled    = not p.enabled
+    p.enabled = not p.enabled
     p.updated_at = datetime.now(timezone.utc).replace(tzinfo=None)
     sess.commit()
     sess.refresh(p)
@@ -220,7 +233,7 @@ def toggle_program(program_id):
 @programs_bp.delete("/api/programs/<int:program_id>")
 def delete_program(program_id):
     sess = _session()
-    p    = sess.get(Program, program_id)
+    p = sess.get(Program, program_id)
     if p is None:
         return err("PROGRAM_NOT_FOUND", f"Program {program_id} not found.", 404)
 
@@ -232,18 +245,21 @@ def delete_program(program_id):
     sess.commit()
     return "", 204
 
+
 # ─── Global run history ───────────────────────────────────────────────────────
+
 
 @programs_bp.get("/api/runs")
 def run_history():
     from models import RunLog
     from routes._helpers import serialize_run
-    sess    = _session()
+
+    sess = _session()
     zone_id = request.args.get("zone_id", type=int)
 
     try:
-        limit  = max(1, int(request.args.get("limit",  20)))
-        offset = max(0, int(request.args.get("offset",  0)))
+        limit = max(1, int(request.args.get("limit", 20)))
+        offset = max(0, int(request.args.get("offset", 0)))
     except (TypeError, ValueError):
         return err("INVALID_VALUE", "limit and offset must be integers.", 400)
 
@@ -252,14 +268,17 @@ def run_history():
         query = query.filter(RunLog.zone_id == zone_id)
 
     total = query.count()
-    runs  = query.offset(offset).limit(limit).all()
+    runs = query.offset(offset).limit(limit).all()
 
-    return ok({
-        "runs":   [serialize_run(r) for r in runs],
-        "total":  total,
-        "limit":  limit,
-        "offset": offset,
-    })
+    return ok(
+        {
+            "runs": [serialize_run(r) for r in runs],
+            "total": total,
+            "limit": limit,
+            "offset": offset,
+        }
+    )
+
 
 @programs_bp.post("/api/programs/active/cancel")
 def cancel_program():
@@ -268,26 +287,27 @@ def cancel_program():
         runner.cancel()
     return ok(None)
 
+
 @programs_bp.post("/api/programs/<int:program_id>/run")
 def run_program(program_id):
     sess = _session()
     if sess.get(Program, program_id) is None:
         return err("PROGRAM_NOT_FOUND", f"Program {program_id} not found.", 404)
- 
+
     runner = _runner()
     try:
         runner.start(program_id=program_id, force=True)
     except Exception as exc:
         from program_runner import ProgramBusyError, ProgramConfigError
-        from zone_manager import ZoneBusyError
+        from zone_manager import ZoneBusyError, DurationError
+
         if isinstance(exc, ProgramBusyError):
             return err(exc.code, exc.message, 409)
         if isinstance(exc, ZoneBusyError):
             return err(exc.code, exc.message, 409)
         if isinstance(exc, ProgramConfigError):
             return err(exc.code, exc.message, 400)
+        if isinstance(exc, DurationError):
+            return err(exc.code, exc.message, 400)
         raise
- 
     return ok(runner.get_active_program())
- 
- 
